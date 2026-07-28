@@ -1,0 +1,32 @@
+# IDE and local tooling
+.vs/
+.vscode/
+.idea/
+.tooling/
+*.user
+*.suo
+
+# .NET build output
+bin/
+obj/
+publish/
+TestResults/
+*.pdb
+
+# Local QA evidence and design iterations
+audit/
+design/
+design-qa.md
+output/
+qa-results/
+
+# User data and machine-local state
+*.db
+*.db-shm
+*.db-wal
+*.log
+*.tmp
+
+# OS metadata
+Thumbs.db
+.DS_Store
