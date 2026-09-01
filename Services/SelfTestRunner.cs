@@ -1,6 +1,7 @@
 using System.IO;
 using System.Text;
 using System.Text.Json;
+using DittoFlow.Models;
 
 namespace DittoFlow.Services;
 
@@ -27,25 +28,102 @@ public static class SelfTestRunner
                 $"你好 世界{Environment.NewLine}第二行";
             checks["merge_whitespace"] = TextTransforms.MergeWhitespace("  A \r\n B\tC ") == "A B C";
             checks["toggle_case"] = TextTransforms.ToggleCase("Hello 世界") == "HELLO 世界";
+            var placement = MainWindow.CalculateBottomCenter(
+                new System.Drawing.Rectangle(0, 0, 1920, 1040),
+                620 * 1.5,
+                480 * 1.5,
+                1.5,
+                1.5,
+                22);
+            checks["fixed_bottom_center"] = Math.Abs(placement.Left * 1.5 + 620 * 1.5 / 2 - 960) < 0.01
+                                             && Math.Abs(1040 - (placement.Top * 1.5 + 480 * 1.5) - 22 * 1.5) < 0.01;
+            checks["appearance_presets"] = MainWindow.ResolveGlassAlpha("clear") == 0x48
+                                             && MainWindow.ResolveGlassAlpha("readable") == 0x98
+                                             && MainWindow.ResolveRowHeight("compact") == 50
+                                             && MainWindow.ResolveRowHeight("comfortable") == 66;
+            checks["custom_hotkey_presets"] = MainWindow.ResolveHotkeyLabel("ctrl_b") == "Ctrl + B"
+                                                && MainWindow.ResolveHotkeyLabel("alt_space") == "Alt + Space"
+                                                && MainWindow.ResolveHotkeyLabel("invalid") is null;
+            checks["privacy_exclusion_normalization"] = AppSettings.NormalizeExcludedApps(" KeePass.exe，WeChat; keepass ") == "KeePass, WeChat";
+            checks["privacy_exclusion_match"] = AppSettings.MatchesExcludedApps("1Password, WeChat", "WeChat.exe", "微信")
+                                                && AppSettings.MatchesExcludedApps("微信", "WeChat", "微信")
+                                                && !AppSettings.MatchesExcludedApps("KeePass", "chrome", "Google Chrome");
 
-            var repository = new DittoRepository();
-            checks["database_exists"] = File.Exists(repository.DatabasePath);
-            checks["ditto_exists"] = File.Exists(repository.DittoExePath);
-            checks["database_quick_check"] = await repository.QuickCheckAsync();
-            checks["history_readable"] = (await repository.GetClipsAsync("", "all", 3)).Count > 0;
-            checks["text_filter_readable"] = (await repository.GetClipsAsync("", "text", 3)).Count > 0;
-            checks["image_filter_readable"] = (await repository.GetClipsAsync("", "image", 3)).Count > 0;
-            checks["file_filter_readable"] = (await repository.GetClipsAsync("", "file", 3)).Count > 0;
-
-            var testClipId = -Math.Abs(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+            var testDirectory = Path.Combine(Path.GetTempPath(), $"ditto-flow-tests-{Guid.NewGuid():N}");
+            var repository = new ClipRepository(Path.Combine(testDirectory, "history.db"));
             try
             {
+                for (var index = 0; index < 230; index++)
+                {
+                    var text = index == 117 ? "中文搜索样本 100%_安全" : $"pagination item {index:D3}";
+                    var format = new ClipboardFormatData("UnicodeText", Encoding.UTF8.GetBytes(text));
+                    var snapshot = new ClipboardSnapshot(
+                        text,
+                        ClipKind.Text,
+                        index == 117 ? "测试来源" : "self-test",
+                        [format],
+                        DateTimeOffset.UnixEpoch.AddSeconds(index),
+                        ClipboardMonitor.ComputeHash([format]));
+                    await repository.AddSnapshotAsync(snapshot, 500);
+                }
+
+                var firstPage = await repository.GetClipsAsync("", "all", null, 100);
+                var secondPage = await repository.GetClipsAsync("", "all", firstPage.NextCursor, 100);
+                var thirdPage = await repository.GetClipsAsync("", "all", secondPage.NextCursor, 100);
+                checks["stable_pagination"] = firstPage.Items.Count == 100
+                                                && secondPage.Items.Count == 100
+                                                && thirdPage.Items.Count == 30
+                                                && firstPage.Items.Concat(secondPage.Items).Concat(thirdPage.Items)
+                                                    .Select(item => item.Id).Distinct().Count() == 230;
+                var searchPage = await repository.GetClipsAsync("中文搜索", "all", null, 100);
+                var sourcePage = await repository.GetClipsAsync("测试来源", "all", null, 100);
+                var literalPage = await repository.GetClipsAsync("100%_安全", "all", null, 100);
+                checks["unicode_search"] = searchPage.TotalCount == 1 && sourcePage.TotalCount == 1;
+                checks["literal_wildcard_search"] = literalPage.TotalCount == 1;
+
+                var duplicate = new ClipboardFormatData("UnicodeText", Encoding.UTF8.GetBytes("pagination item 229"));
+                var duplicateId = await repository.AddSnapshotAsync(
+                    new ClipboardSnapshot(
+                        "pagination item 229",
+                        ClipKind.Text,
+                        "other",
+                        [duplicate],
+                        DateTimeOffset.Now,
+                        ClipboardMonitor.ComputeHash([duplicate])),
+                    500);
+                checks["content_deduplication"] = duplicateId is null;
+
+                var testClipId = firstPage.Items[0].Id;
                 await repository.SetFavoriteAsync(testClipId, true);
                 checks["favorite_round_trip"] = await repository.IsFavoriteAsync(testClipId);
+                await repository.TrimAsync(100);
+                var trimmedPage = await repository.GetClipsAsync("", "all", null, 200);
+                checks["retention_and_favorite"] = trimmedPage.TotalCount == 101
+                                                    && trimmedPage.Items.Any(item => item.Id == testClipId && item.IsFavorite);
+                var removedUnfavorited = await repository.ClearUnfavoritedAsync();
+                var favoriteOnlyPage = await repository.GetClipsAsync("", "all", null, 200);
+                checks["clear_unfavorited_preserves_favorite"] = removedUnfavorited == 100
+                                                                  && favoriteOnlyPage.TotalCount == 1
+                                                                  && favoriteOnlyPage.Items[0].Id == testClipId
+                                                                  && favoriteOnlyPage.Items[0].IsFavorite;
+                checks["database_quick_check"] = await repository.QuickCheckAsync();
+
+                var legacyPath = Path.Combine(testDirectory, "legacy.db");
+                await CreateLegacyDatabaseAsync(legacyPath);
+                var migrationRepository = new ClipRepository(Path.Combine(testDirectory, "migrated.db"));
+                var migration = new DittoMigrationService(migrationRepository, legacyPath, disableLegacy: false);
+                var imported = await migration.MigrateOnceAsync(2000);
+                var importedAgain = await migration.MigrateOnceAsync(2000);
+                var migratedSearch = await migrationRepository.GetClipsAsync("迁移中文", "all", null, 100);
+                checks["migration_idempotent"] = imported == 2
+                                                  && importedAgain == 0
+                                                  && migratedSearch.TotalCount == 1
+                                                  && await migrationRepository.GetSettingAsync("ditto_migration_v1") == "complete";
             }
             finally
             {
-                await repository.DeleteMetadataAsync(testClipId);
+                Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+                if (Directory.Exists(testDirectory)) Directory.Delete(testDirectory, true);
             }
 
             var passed = checks.Values.All(value => value switch
@@ -75,5 +153,27 @@ public static class SelfTestRunner
             await File.WriteAllTextAsync(outputPath, payload, new UTF8Encoding(false));
             return 1;
         }
+    }
+
+    private static async Task CreateLegacyDatabaseAsync(string path)
+    {
+        var connectionString = new Microsoft.Data.Sqlite.SqliteConnectionStringBuilder
+        {
+            DataSource = path,
+            Mode = Microsoft.Data.Sqlite.SqliteOpenMode.ReadWriteCreate,
+            Pooling = false
+        }.ToString();
+        await using var connection = new Microsoft.Data.Sqlite.SqliteConnection(connectionString);
+        await connection.OpenAsync();
+        await using var command = connection.CreateCommand();
+        command.CommandText = """
+            CREATE TABLE Main(lID INTEGER PRIMARY KEY, lDate INTEGER, mText TEXT, bIsGroup INTEGER);
+            CREATE TABLE Data(lID INTEGER PRIMARY KEY, lParentID INTEGER, strClipBoardFormat TEXT, ooData BLOB);
+            INSERT INTO Main VALUES(1, 1700000000, '迁移中文样本', 0);
+            INSERT INTO Main VALUES(2, 1700000001, 'https://example.com', 0);
+            INSERT INTO Data VALUES(1, 1, 'CF_UNICODETEXT', X'00');
+            INSERT INTO Data VALUES(2, 2, 'CF_UNICODETEXT', X'00');
+            """;
+        await command.ExecuteNonQueryAsync();
     }
 }

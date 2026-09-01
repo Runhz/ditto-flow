@@ -17,6 +17,7 @@ public enum ClipKind
 public sealed class ClipItem : INotifyPropertyChanged
 {
     private bool _isFavorite;
+    private BitmapImage? _thumbnail;
 
     public long Id { get; init; }
     public long Crc { get; init; }
@@ -36,7 +37,16 @@ public sealed class ClipItem : INotifyPropertyChanged
         }
     }
     public string SourceApp { get; set; } = "Ditto 历史";
-    public BitmapImage? Thumbnail { get; init; }
+    public BitmapImage? Thumbnail
+    {
+        get => _thumbnail;
+        set
+        {
+            if (ReferenceEquals(_thumbnail, value)) return;
+            _thumbnail = value;
+            OnPropertyChanged();
+        }
+    }
 
     public event PropertyChangedEventHandler? PropertyChanged;
 
@@ -61,7 +71,7 @@ public sealed class ClipItem : INotifyPropertyChanged
 
     public string DetailText => Kind switch
     {
-        ClipKind.Image => "图像 · 可使用 Ditto 原格式粘贴",
+        ClipKind.Image => "图像 · 保留原格式",
         ClipKind.File => "文件路径 · 可直接粘贴到资源管理器",
         ClipKind.Code => "代码片段",
         ClipKind.Link => "网页链接",
@@ -109,3 +119,20 @@ public sealed class ClipItem : INotifyPropertyChanged
     private void OnPropertyChanged([CallerMemberName] string? propertyName = null) =>
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(propertyName));
 }
+
+public readonly record struct ClipCursor(long CreatedAtUnixMilliseconds, long Id);
+
+public sealed record ClipPage(
+    IReadOnlyList<ClipItem> Items,
+    ClipCursor? NextCursor,
+    int TotalCount);
+
+public sealed record ClipboardFormatData(string Format, byte[] Data);
+
+public sealed record ClipboardSnapshot(
+    string Text,
+    ClipKind Kind,
+    string SourceApp,
+    IReadOnlyList<ClipboardFormatData> Formats,
+    DateTimeOffset CreatedAt,
+    string ContentHash);

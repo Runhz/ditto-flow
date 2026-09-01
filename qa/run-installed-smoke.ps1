@@ -1,5 +1,7 @@
 param(
     [string]$ExpectedText = '890064',
+    [ValidateSet('粘贴', '纯文本粘贴')]
+    [string]$PasteButtonName = '粘贴',
     [switch]$Maximized
 )
 
@@ -156,33 +158,29 @@ try {
     [SmokeNative]::SetCursorPos($targetX, $targetY) | Out-Null
     [SmokeNative]::mouse_event([SmokeNative]::LeftDown, 0, 0, 0, [UIntPtr]::Zero)
     [SmokeNative]::mouse_event([SmokeNative]::LeftUp, 0, 0, 0, [UIntPtr]::Zero)
+    Wait-Until -Label '粘贴测试窗口成为前台' {
+        [SmokeNative]::BringWindowToTop($targetHandle) | Out-Null
+        [SmokeNative]::SetForegroundWindow($targetHandle) | Out-Null
+        if ([SmokeNative]::GetForegroundWindow() -eq $targetHandle) { $true }
+    } | Out-Null
     Start-Sleep -Milliseconds 350
-    if ([SmokeNative]::GetForegroundWindow() -eq [IntPtr]::Zero) {
-        throw "无法确定前台测试窗口。"
-    }
-    [SmokeNative]::keybd_event(0x11, 0, 0, [UIntPtr]::Zero)
-    [SmokeNative]::keybd_event(0x42, 0, 0, [UIntPtr]::Zero)
-    [SmokeNative]::keybd_event(0x42, 0, [SmokeNative]::KeyUp, [UIntPtr]::Zero)
-    [SmokeNative]::keybd_event(0x11, 0, [SmokeNative]::KeyUp, [UIntPtr]::Zero)
+    Start-Process -FilePath $flowExecutable | Out-Null
 
     $flowRoot = Wait-Until -Label 'Ditto Flow 主窗口' {
-        $processCondition = [Windows.Automation.PropertyCondition]::new(
-            [Windows.Automation.AutomationElement]::ProcessIdProperty,
-            $flowProcess.Id
-        )
-        $candidate = [Windows.Automation.AutomationElement]::RootElement.FindFirst(
-            [Windows.Automation.TreeScope]::Children,
-            $processCondition
-        )
+        $candidate = [Windows.Automation.AutomationElement]::FromHandle($flowHandle)
         if ($null -ne $candidate -and -not $candidate.Current.IsOffscreen) { $candidate }
     }
+    [SmokeNative]::ShowWindow($flowHandle, 5) | Out-Null
+    [SmokeNative]::BringWindowToTop($flowHandle) | Out-Null
+    [SmokeNative]::SetForegroundWindow($flowHandle) | Out-Null
+    Start-Sleep -Milliseconds 400
+    $flowRoot = [Windows.Automation.AutomationElement]::FromHandle($flowHandle)
     $editCondition = [Windows.Automation.PropertyCondition]::new(
         [Windows.Automation.AutomationElement]::ControlTypeProperty,
         [Windows.Automation.ControlType]::Edit
     )
-    $searchBox = $flowRoot.FindFirst([Windows.Automation.TreeScope]::Descendants, $editCondition)
-    if ($null -eq $searchBox) {
-        throw "找不到搜索框。"
+    $searchBox = Wait-Until -Label '搜索框' {
+        $flowRoot.FindFirst([Windows.Automation.TreeScope]::Descendants, $editCondition)
     }
     $valuePattern = $searchBox.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern)
     $valuePattern.SetValue($ExpectedText)
@@ -196,10 +194,17 @@ try {
     }
     Start-Sleep -Milliseconds 350
 
-    [SmokeNative]::BringWindowToTop($flowHandle) | Out-Null
-    [SmokeNative]::SetForegroundWindow($flowHandle) | Out-Null
-    [SmokeNative]::keybd_event(0x0D, 0, 0, [UIntPtr]::Zero)
-    [SmokeNative]::keybd_event(0x0D, 0, [SmokeNative]::KeyUp, [UIntPtr]::Zero)
+    $pasteCondition = New-Object Windows.Automation.AndCondition(
+        [Windows.Automation.PropertyCondition]::new(
+            [Windows.Automation.AutomationElement]::ControlTypeProperty,
+            [Windows.Automation.ControlType]::Button),
+        [Windows.Automation.PropertyCondition]::new(
+            [Windows.Automation.AutomationElement]::NameProperty,
+            $PasteButtonName))
+    $pasteButton = $flowRoot.FindFirst([Windows.Automation.TreeScope]::Descendants, $pasteCondition)
+    if ($null -eq $pasteButton) { throw "找不到选中记录的${PasteButtonName}按钮。" }
+    $invokePattern = [Windows.Automation.InvokePattern]$pasteButton.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern)
+    $invokePattern.Invoke()
 
     $actualText = Wait-Until -Label '测试窗口文本' {
         $targetRoot = [Windows.Automation.AutomationElement]::FromHandle($targetHandle)
@@ -219,7 +224,8 @@ try {
         Passed = $actualText -eq $ExpectedText -and (-not $Maximized -or ($wasMaximized -and $isMaximized))
         Expected = $ExpectedText
         Actual = $actualText
-        Source = '真实 Ditto 历史记录'
+        PasteMode = $PasteButtonName
+        Source = 'Ditto Flow 独立历史记录'
         Destination = '独立 Windows 文本窗口'
         RequestedMaximized = [bool]$Maximized
         WasMaximized = $wasMaximized

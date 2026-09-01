@@ -9,12 +9,22 @@ internal static class NativeMethods
     internal const int WmShowDittoTrayIcon = 0x0400 + 200;
     internal const uint ModControl = 0x0002;
     internal const uint ModShift = 0x0004;
+    internal const uint ModAlt = 0x0001;
+    internal const uint ModNoRepeat = 0x4000;
     internal const uint VkB = 0x42;
     internal const uint VkV = 0x56;
+    internal const uint VkSpace = 0x20;
+    internal const uint VkOem3 = 0xC0;
     internal const int SwRestore = 9;
     internal const uint InputKeyboard = 1;
     internal const uint KeyeventfKeyup = 0x0002;
     internal const ushort VkControl = 0x11;
+    private const int AccentEnableAcrylicBlurBehind = 4;
+    private const int WindowCompositionAttributeAccentPolicy = 19;
+    private const int DwmwaWindowCornerPreference = 33;
+    private const int DwmwaSystemBackdropType = 38;
+    private const int DwmWindowCornerRound = 2;
+    private const int DwmSystemBackdropTransientWindow = 3;
 
     [DllImport("user32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
@@ -41,6 +51,17 @@ internal static class NativeMethods
 
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool BringWindowToTop(IntPtr hWnd);
+
+    [DllImport("kernel32.dll")]
+    internal static extern uint GetCurrentThreadId();
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool attach);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
     internal static extern bool ShowWindowAsync(IntPtr hWnd, int nCmdShow);
 
     [DllImport("user32.dll")]
@@ -64,8 +85,89 @@ internal static class NativeMethods
     [DllImport("user32.dll")]
     internal static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
 
-    [DllImport("user32.dll")]
+    [DllImport("user32.dll", SetLastError = true)]
     internal static extern uint SendInput(uint nInputs, Input[] pInputs, int cbSize);
+
+    [DllImport("psapi.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool EmptyWorkingSet(IntPtr process);
+
+    [DllImport("user32.dll")]
+    private static extern int SetWindowCompositionAttribute(IntPtr hwnd, ref WindowCompositionAttributeData data);
+
+    [DllImport("dwmapi.dll")]
+    private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute, ref int value, int valueSize);
+
+    [DllImport("dwmapi.dll")]
+    private static extern int DwmExtendFrameIntoClientArea(IntPtr hwnd, ref Margins margins);
+
+    internal static void EnableAcrylicBackdrop(IntPtr hwnd)
+    {
+        var fullClientFrame = new Margins { Left = -1, Right = -1, Top = -1, Bottom = -1 };
+        _ = DwmExtendFrameIntoClientArea(hwnd, ref fullClientFrame);
+
+        var corner = DwmWindowCornerRound;
+        _ = DwmSetWindowAttribute(hwnd, DwmwaWindowCornerPreference, ref corner, sizeof(int));
+
+        var backdrop = DwmSystemBackdropTransientWindow;
+        var backdropResult = DwmSetWindowAttribute(hwnd, DwmwaSystemBackdropType, ref backdrop, sizeof(int));
+        if (backdropResult == 0) return;
+
+        EnableWindows10AcrylicFallback(hwnd);
+    }
+
+    private static void EnableWindows10AcrylicFallback(IntPtr hwnd)
+    {
+        var policy = new AccentPolicy
+        {
+            AccentState = AccentEnableAcrylicBlurBehind,
+            AccentFlags = 2,
+            GradientColor = unchecked((int)0x80FAF8F8)
+        };
+        var policySize = Marshal.SizeOf<AccentPolicy>();
+        var policyPointer = Marshal.AllocHGlobal(policySize);
+        try
+        {
+            Marshal.StructureToPtr(policy, policyPointer, false);
+            var data = new WindowCompositionAttributeData
+            {
+                Attribute = WindowCompositionAttributeAccentPolicy,
+                Data = policyPointer,
+                SizeOfData = policySize
+            };
+            _ = SetWindowCompositionAttribute(hwnd, ref data);
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(policyPointer);
+        }
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Margins
+    {
+        internal int Left;
+        internal int Right;
+        internal int Top;
+        internal int Bottom;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct AccentPolicy
+    {
+        internal int AccentState;
+        internal int AccentFlags;
+        internal int GradientColor;
+        internal int AnimationId;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct WindowCompositionAttributeData
+    {
+        internal int Attribute;
+        internal IntPtr Data;
+        internal int SizeOfData;
+    }
 
     [StructLayout(LayoutKind.Sequential)]
     internal struct Input

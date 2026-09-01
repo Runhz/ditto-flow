@@ -1,5 +1,5 @@
 param(
-    [string]$PublishPath = (Join-Path $PSScriptRoot 'publish\win-x64')
+    [string]$PublishPath = (Join-Path $PSScriptRoot 'publish\win-x64-v2')
 )
 
 $ErrorActionPreference = 'Stop'
@@ -10,14 +10,9 @@ $OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 
 $installPath = Join-Path $env:LOCALAPPDATA 'Programs\DittoFlow'
 $executablePath = Join-Path $installPath 'DittoFlow.exe'
-$enginePath = Join-Path $installPath 'Engine\Ditto.exe'
 $sourceExecutable = Join-Path $PublishPath 'DittoFlow.exe'
-$sourceEngine = Join-Path $PublishPath 'Engine\Ditto.exe'
 if (-not (Test-Path -LiteralPath $sourceExecutable)) {
     throw "找不到已发布的 DittoFlow.exe：$sourceExecutable"
-}
-if (-not (Test-Path -LiteralPath $sourceEngine)) {
-    throw "找不到已发布的内置剪贴引擎：$sourceEngine"
 }
 
 $flowRegistry = 'HKCU:\Software\DittoFlow'
@@ -85,6 +80,12 @@ $dittoExecutables = $dittoProcesses.ExecutablePath |
     Sort-Object -Unique
 foreach ($dittoExecutable in $dittoExecutables) {
     if (Test-Path -LiteralPath $dittoExecutable) {
+        $resolvedDittoExecutable = [IO.Path]::GetFullPath($dittoExecutable)
+        $embeddedEnginePrefix = [IO.Path]::GetFullPath($installPath) + [IO.Path]::DirectorySeparatorChar
+        if ($null -eq $flowSettings.PreviousDittoExecutable -and
+            -not $resolvedDittoExecutable.StartsWith($embeddedEnginePrefix, [StringComparison]::OrdinalIgnoreCase)) {
+            New-ItemProperty -Path $flowRegistry -Name 'PreviousDittoExecutable' -Value $dittoExecutable -PropertyType String -Force | Out-Null
+        }
         & $dittoExecutable /Exit
     }
 }
@@ -107,6 +108,15 @@ foreach ($process in @($remainingFlow) + @($remainingDitto)) {
 }
 
 New-Item -ItemType Directory -Force -Path $installPath | Out-Null
+$staleEnginePath = Join-Path $installPath 'Engine'
+if (Test-Path -LiteralPath $staleEnginePath) {
+    $resolvedStaleEngine = [IO.Path]::GetFullPath($staleEnginePath)
+    $resolvedInstallPrefix = [IO.Path]::GetFullPath($installPath) + [IO.Path]::DirectorySeparatorChar
+    if (-not $resolvedStaleEngine.StartsWith($resolvedInstallPrefix, [StringComparison]::OrdinalIgnoreCase)) {
+        throw "拒绝删除意外的旧引擎路径：$resolvedStaleEngine"
+    }
+    Remove-Item -LiteralPath $resolvedStaleEngine -Recurse -Force
+}
 Get-ChildItem -LiteralPath $PublishPath -Force | ForEach-Object {
     Copy-Item -LiteralPath $_.FullName -Destination $installPath -Recurse -Force
 }
@@ -114,8 +124,7 @@ Get-ChildItem -LiteralPath $PublishPath -Force | ForEach-Object {
 New-ItemProperty -Path $dittoRegistry -Name 'DittoHotKey' -Value 0 -PropertyType DWord -Force | Out-Null
 New-ItemProperty -Path $dittoRegistry -Name 'ShowIconInSystemTray' -Value 0 -PropertyType DWord -Force | Out-Null
 New-ItemProperty -Path $dittoRegistry -Name 'DBPath3' -Value $databasePath -PropertyType String -Force | Out-Null
-$recordingPaused = (Get-ItemPropertyValue -Path $flowRegistry -Name 'RecordingPaused' -ErrorAction SilentlyContinue) -eq 1
-New-ItemProperty -Path $dittoRegistry -Name 'ConnectedToClipboard' -Value $(if ($recordingPaused) { 0 } else { 1 }) -PropertyType DWord -Force | Out-Null
+New-ItemProperty -Path $dittoRegistry -Name 'ConnectedToClipboard' -Value 0 -PropertyType DWord -Force | Out-Null
 Remove-ItemProperty -Path $runRegistry -Name 'Ditto' -ErrorAction SilentlyContinue
 New-ItemProperty -Path $runRegistry -Name 'DittoFlow' -Value "`"$executablePath`" --background" -PropertyType String -Force | Out-Null
 
@@ -125,7 +134,7 @@ $shell = New-Object -ComObject WScript.Shell
 $shortcut = $shell.CreateShortcut($shortcutPath)
 $shortcut.TargetPath = $executablePath
 $shortcut.WorkingDirectory = $installPath
-$shortcut.IconLocation = "$enginePath,0"
+$shortcut.IconLocation = "$executablePath,0"
 $shortcut.Description = 'Ditto Flow 一体化剪贴板'
 $shortcut.Save()
 
@@ -139,7 +148,7 @@ $uninstallCommand = "`"$powershellPath`" -NoProfile -ExecutionPolicy Bypass -Fil
 $estimatedSize = [int][Math]::Ceiling(
     ((Get-ChildItem -LiteralPath $installPath -Recurse -File | Measure-Object Length -Sum).Sum) / 1KB)
 New-ItemProperty -Path $uninstallRegistry -Name 'DisplayName' -Value 'Ditto Flow' -PropertyType String -Force | Out-Null
-New-ItemProperty -Path $uninstallRegistry -Name 'DisplayVersion' -Value '1.1.0' -PropertyType String -Force | Out-Null
+New-ItemProperty -Path $uninstallRegistry -Name 'DisplayVersion' -Value '2.4.0' -PropertyType String -Force | Out-Null
 New-ItemProperty -Path $uninstallRegistry -Name 'Publisher' -Value 'Ditto Flow Local' -PropertyType String -Force | Out-Null
 New-ItemProperty -Path $uninstallRegistry -Name 'InstallLocation' -Value $installPath -PropertyType String -Force | Out-Null
 New-ItemProperty -Path $uninstallRegistry -Name 'DisplayIcon' -Value "$executablePath,0" -PropertyType String -Force | Out-Null
@@ -155,13 +164,12 @@ Start-Process -FilePath $executablePath -ArgumentList '--background' -WindowStyl
 [pscustomobject]@{
     Installed = Test-Path -LiteralPath $executablePath
     InstallPath = $installPath
-    EnginePath = $enginePath
     StartupEnabled = (Get-ItemPropertyValue -Path $runRegistry -Name 'DittoFlow') -like '*DittoFlow.exe*'
     OriginalStartupRemoved = $null -eq (Get-ItemProperty -Path $runRegistry -Name 'Ditto' -ErrorAction SilentlyContinue)
     DittoHotkeyDisabled = (Get-ItemPropertyValue -Path $dittoRegistry -Name 'DittoHotKey') -eq 0
     NativeTrayHidden = (Get-ItemPropertyValue -Path $dittoRegistry -Name 'ShowIconInSystemTray') -eq 0
     DatabasePath = $databasePath
-    ClipboardConnected = (Get-ItemPropertyValue -Path $dittoRegistry -Name 'ConnectedToClipboard') -eq 1
+    LegacyClipboardDisconnected = (Get-ItemPropertyValue -Path $dittoRegistry -Name 'ConnectedToClipboard') -eq 0
     Shortcut = $shortcutPath
     UninstallEntry = $uninstallRegistry
 }

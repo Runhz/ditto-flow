@@ -35,6 +35,42 @@ public partial class App : System.Windows.Application
             return;
         }
 
+        var renderPreviewIndex = Array.IndexOf(e.Args, "--render-preview");
+        if (renderPreviewIndex >= 0 && renderPreviewIndex + 1 < e.Args.Length)
+        {
+            var outputPath = e.Args[renderPreviewIndex + 1];
+            var showSettings = e.Args.Contains("--preview-settings", StringComparer.OrdinalIgnoreCase);
+            var showCustomSettings = e.Args.Contains("--preview-custom", StringComparer.OrdinalIgnoreCase);
+            var previewWindow = new MainWindow(keepVisibleForQa: true)
+            {
+                Left = -20000,
+                Top = -20000,
+                ShowActivated = false
+            };
+            MainWindow = previewWindow;
+            previewWindow.Show();
+            _ = Dispatcher.BeginInvoke(async () =>
+            {
+                var exitCode = 0;
+                try
+                {
+                    await previewWindow.RenderPreviewAsync(outputPath, showSettings, showCustomSettings);
+                }
+                catch (Exception exception)
+                {
+                    exitCode = 1;
+                    await File.WriteAllTextAsync(outputPath + ".error.txt", exception.ToString());
+                }
+                finally
+                {
+                    previewWindow.AllowPreviewExit();
+                    previewWindow.Close();
+                    Shutdown(exitCode);
+                }
+            }, System.Windows.Threading.DispatcherPriority.Loaded);
+            return;
+        }
+
         _singleInstanceMutex = new Mutex(true, @"Local\DittoFlow.Singleton", out var isFirstInstance);
         _ownsMutex = isFirstInstance;
         _showEvent = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\DittoFlow.Show");
@@ -54,7 +90,7 @@ public partial class App : System.Windows.Application
 
         _showRegistration = ThreadPool.RegisterWaitForSingleObject(
             _showEvent,
-            (_, _) => Dispatcher.Invoke(window.ShowPanel),
+            (_, _) => Dispatcher.Invoke(() => window.ShowPanel()),
             null,
             Timeout.Infinite,
             false);

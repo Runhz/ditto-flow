@@ -1,61 +1,67 @@
-# Ditto Flow
+# Ditto Flow 2.4
 
-Ditto Flow 是为当前电脑定制的一体化剪贴板。它把 Ditto 3.25.113.0 封装为隐藏的本地剪贴引擎，对外只保留 Ditto Flow 一个界面、快捷键、启动项、托盘入口和卸载入口。
+Ditto Flow 是一个完全离线、单进程的 Windows 剪贴板工具。2.0 版直接监听 Windows 剪贴板并使用自己的 SQLite 数据库，不再启动或依赖 `Ditto.exe`。
 
-## 主要功能
+## 功能
 
-- 直接读取现有 Ditto 历史，不迁移、不复制用户数据库。
-- 文本、链接、代码、图片和文件类型识别。
-- 即时搜索与 `>` 命令筛选。
-- 640 × 520 紧凑面板与低密度阴影，适合快捷唤出后立即选择。
+- 保存 Unicode 文本、HTML、RTF、图片和文件列表，并尽量按原格式粘贴。
+- 中文/英文即时搜索、类型筛选和收藏筛选。
+- Windows 11 使用原生 DWM Acrylic 背景与系统圆角；Windows 10 自动使用 Acrylic 兼容实现。
+- 自定义海蓝、薄荷、鸢尾紫或暖橙主题色，以及清透、平衡或清晰玻璃强度。
+- 自定义紧凑、标准或舒适列表密度，设置会在重启后保留。
+- 自定义 `Ctrl + B`、`Ctrl + Shift + V`、`Alt + Space` 或 ``Ctrl + ` `` 全局唤出快捷键；冲突时自动恢复原快捷键。
+- 可按进程名排除隐私应用，支持逗号、分号和中文标点分隔，并忽略 `.exe` 后缀。
+- 常驻分类胶囊、纯文本粘贴、单条删除和清空非收藏历史。
+- 稳定的 100 条分页加载；鼠标浏览历史时，新复制内容不会把列表拉回顶部。
 - 1–9 数字快速粘贴、方向键导航、回车粘贴。
 - 清理格式、合并空白、转换大小写。
-- 本地收藏与来源应用记录。
-- 一键暂停/恢复 Ditto 剪贴板记录。
-- 系统托盘与开机启动。
-- 粘贴时保留目标窗口的最大化或全屏状态。
-- 内置引擎可从设置或命令面板重新启动。
-
-## 快捷键
-
-- `Ctrl + B`：打开面板（注册失败时回退为 `Ctrl + Shift + V`）。
-- `Enter`：原格式粘贴。
-- `Ctrl + Shift + F`：清理格式后粘贴。
-- `Ctrl + Shift + M`：合并空白后粘贴。
-- `Ctrl + Shift + U`：转换英文大小写后粘贴。
-- `Ctrl + P`：收藏/取消收藏。
-- `Ctrl + Space`：暂停/恢复记录。
-- `Esc`：隐藏面板。
+- 托盘轻量常驻、暂停记录、开机启动和彻底退出。
+- 默认保留 2000 条非收藏历史，可在设置中选择 500、1000、2000 或 5000 条；收藏不自动清理。
+- 首次启动自动从现有 Ditto 数据库迁移历史，源数据库保持不变。
 
 ## 数据与隐私
 
-Ditto Flow 不联网、不上传剪贴板内容。历史继续保存在 Ditto 原有数据库中；安装时会锁定该数据库路径，避免内置引擎误建第二份历史库。收藏和来源应用元数据保存在 `%APPDATA%\DittoFlow\state.db`。
+独立历史保存在 `%APPDATA%\DittoFlow\history.db`。软件不联网、不上传内容。升级时旧的 `%APPDATA%\Ditto\Ditto.db` 仅作为只读迁移源，卸载默认保留两份历史数据。
 
-内置 Ditto 引擎采用 GPL-3.0 许可证，许可证和上游来源说明位于安装目录的 `Engine` 文件夹。
+## 快捷键
+
+- `Ctrl + B`：打开面板；冲突时回退为 `Ctrl + Shift + V`。
+- `Enter`：按原格式粘贴。
+- `Ctrl + Enter`：以纯文本粘贴。
+- `Delete`：搜索框为空时删除当前记录。
+- `Ctrl + Shift + F`：清理格式后粘贴。
+- `Ctrl + Shift + M`：合并空白后粘贴。
+- `Ctrl + Shift + U`：转换英文大小写后粘贴。
+- `Ctrl + P`：收藏或取消收藏。
+- `Ctrl + Space`：暂停或恢复记录。
+- `Esc`：收起到托盘。
 
 ## 构建与安装
 
-环境要求：Windows 10/11 x64、PowerShell 7 和 .NET 8 SDK。
+要求 Windows 10/11 x64、PowerShell 7 和 .NET 8 SDK。
 
 ```powershell
 dotnet restore
-dotnet publish .\DittoFlow.csproj -c Release -r win-x64 --self-contained true -o .\publish\win-x64
+dotnet publish .\DittoFlow.csproj -c Release -r win-x64 --self-contained true -o .\publish\win-x64-v2
 pwsh -NoProfile -File .\install.ps1
 ```
 
-安装脚本会：
-
-- 安装到当前用户的 `%LOCALAPPDATA%\Programs\DittoFlow`。
-- 保留并复用现有 `%APPDATA%\Ditto\Ditto.db`。
-- 注册 `Ctrl + B`、开机启动、开始菜单快捷方式及卸载入口。
-- 禁用内置引擎自己的快捷键和托盘图标，避免出现两个 Ditto。
-
-卸载时默认保留剪贴板历史：
+安装脚本会安装到 `%LOCALAPPDATA%\Programs\DittoFlow`，停用旧 Ditto 的启动项和快捷键，并注册 Ditto Flow 的开始菜单、开机启动和卸载入口。
 
 ```powershell
 pwsh -NoProfile -File "$env:LOCALAPPDATA\Programs\DittoFlow\uninstall.ps1"
 ```
 
+增加 `-RemoveState` 才会删除 `%APPDATA%\DittoFlow` 中的独立历史。
+
+## 验证
+
+```powershell
+dotnet run -c Release -- --self-test "$env:TEMP\ditto-flow-self-test.json"
+pwsh -NoProfile -File .\qa\run-installed-smoke.ps1
+pwsh -NoProfile -File .\qa\run-scroll-search-regression.ps1
+```
+
 ## 许可证
 
-Ditto Flow 与随附的 Ditto 引擎均按 GNU GPL-3.0 发布。Ditto 引擎的版本、上游地址和第三方说明见 `Engine/ENGINE-NOTICE.md`。
+Ditto Flow 按 GNU GPL-3.0 发布。2.0 发布包不再包含上游 Ditto 二进制文件。

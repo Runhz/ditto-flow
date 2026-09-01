@@ -10,7 +10,6 @@ $OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 
 $installPath = Join-Path $env:LOCALAPPDATA 'Programs\DittoFlow'
 $executablePath = Join-Path $installPath 'DittoFlow.exe'
-$enginePath = Join-Path $installPath 'Engine\Ditto.exe'
 $expectedPrefix = [IO.Path]::GetFullPath((Join-Path $env:LOCALAPPDATA 'Programs')) + [IO.Path]::DirectorySeparatorChar
 $resolvedInstallPath = [IO.Path]::GetFullPath($installPath)
 if (-not $resolvedInstallPath.StartsWith($expectedPrefix, [StringComparison]::OrdinalIgnoreCase)) {
@@ -23,29 +22,16 @@ foreach ($process in $runningFlow) {
     Stop-Process -Id $process.ProcessId -Force
 }
 
-if (Test-Path -LiteralPath $enginePath) {
-    & $enginePath /Exit
-}
-$stopDeadline = [DateTime]::UtcNow.AddSeconds(10)
-do {
-    $engineProcesses = Get-CimInstance Win32_Process -Filter "Name = 'Ditto.exe'" |
-        Where-Object { $_.ExecutablePath -eq $enginePath }
-    if (-not $engineProcesses) {
-        break
-    }
-    Start-Sleep -Milliseconds 100
-} while ([DateTime]::UtcNow -lt $stopDeadline)
-foreach ($process in $engineProcesses) {
-    Stop-Process -Id $process.ProcessId -Force -ErrorAction SilentlyContinue
-}
-
 $runRegistry = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
 Remove-ItemProperty -Path $runRegistry -Name 'DittoFlow' -ErrorAction SilentlyContinue
 Remove-Item -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\DittoFlow' -Recurse -Force -ErrorAction SilentlyContinue
 
 $flowRegistry = 'HKCU:\Software\DittoFlow'
 $flowSettings = Get-ItemProperty -Path $flowRegistry -ErrorAction SilentlyContinue
-$originalDitto = 'C:\Program Files\Ditto\Ditto.exe'
+$originalDitto = $flowSettings.PreviousDittoExecutable
+if ([string]::IsNullOrWhiteSpace($originalDitto) -or -not (Test-Path -LiteralPath $originalDitto)) {
+    $originalDitto = 'C:\Program Files\Ditto\Ditto.exe'
+}
 if (Test-Path -LiteralPath $originalDitto) {
     $previousHotkey = if ($null -eq $flowSettings.PreviousDittoHotKey) { 578 } else { $flowSettings.PreviousDittoHotKey }
     $previousTray = if ($null -eq $flowSettings.PreviousDittoShowIconInSystemTray) { 1 } else { $flowSettings.PreviousDittoShowIconInSystemTray }

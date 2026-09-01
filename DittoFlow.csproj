@@ -11,7 +11,7 @@
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
     <AssemblyName>DittoFlow</AssemblyName>
     <RootNamespace>DittoFlow</RootNamespace>
-    <Version>1.1.0</Version>
+    <Version>2.4.0</Version>
     <Authors>Local custom build</Authors>
     <Product>Ditto Flow</Product>
   </PropertyGroup>
@@ -21,9 +21,6 @@
   </ItemGroup>
 
   <ItemGroup>
-    <Content Include="Engine\**\*"
-             CopyToOutputDirectory="PreserveNewest"
-             CopyToPublishDirectory="PreserveNewest" />
     <Content Include="uninstall.ps1"
              CopyToOutputDirectory="PreserveNewest"
              CopyToPublishDirectory="PreserveNewest" />

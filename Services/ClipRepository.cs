@@ -1,0 +1,453 @@
+using System.IO;
+using Microsoft.Data.Sqlite;
+using DittoFlow.Models;
+
+namespace DittoFlow.Services;
+
+public sealed class ClipRepository
+{
+    private readonly string _connectionString;
+
+    public ClipRepository(string? databasePath = null)
+    {
+        DatabasePath = databasePath ?? Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+            "DittoFlow",
+            "history.db");
+        Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(DatabasePath))!);
+        _connectionString = new SqliteConnectionStringBuilder
+        {
+            DataSource = DatabasePath,
+            Mode = SqliteOpenMode.ReadWriteCreate,
+            Cache = SqliteCacheMode.Shared,
+            Pooling = true,
+            DefaultTimeout = 5
+        }.ToString();
+        InitializeDatabase();
+    }
+
+    public string DatabasePath { get; }
+
+    public async Task<ClipPage> GetClipsAsync(
+        string searchText,
+        string filter,
+        ClipCursor? cursor,
+        int limit = 100,
+        CancellationToken cancellationToken = default)
+    {
+        limit = Math.Clamp(limit, 1, 200);
+        var search = searchText.Trim();
+        var clauses = new List<string> { "1 = 1" };
+        if (!string.IsNullOrEmpty(search))
+        {
+            clauses.Add("(c.text LIKE $search ESCAPE '\\' COLLATE NOCASE OR c.source_app LIKE $search ESCAPE '\\' COLLATE NOCASE)");
+        }
+        clauses.Add(filter switch
+        {
+            "text" => "c.kind NOT IN ('image', 'file')",
+            "image" => "c.kind = 'image'",
+            "file" => "c.kind = 'file'",
+            "favorite" => "c.is_favorite = 1",
+            _ => "1 = 1"
+        });
+        if (cursor is not null)
+        {
+            clauses.Add("(c.created_at < $cursorTime OR (c.created_at = $cursorTime AND c.id < $cursorId))");
+        }
+
+        var where = string.Join(" AND ", clauses);
+        await using var connection = new SqliteConnection(_connectionString);
+        await connection.OpenAsync(cancellationToken);
+        await using var command = connection.CreateCommand();
+        command.CommandText = $"""
+            SELECT c.id, c.text, c.kind, c.source_app, c.created_at, c.is_favorite
+            FROM clips c
+            WHERE {where}
+            ORDER BY c.created_at DESC, c.id DESC
+            LIMIT $limit;
+            """;
+        command.Parameters.AddWithValue("$limit", limit + 1);
+        AddSearchParameters(command, search);
+        if (cursor is not null)
+        {
+            command.Parameters.AddWithValue("$cursorTime", cursor.Value.CreatedAtUnixMilliseconds);
+            command.Parameters.AddWithValue("$cursorId", cursor.Value.Id);
+        }
+
+        var items = new List<ClipItem>(limit + 1);
+        await using (var reader = await command.ExecuteReaderAsync(cancellationToken))
+        {
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                items.Add(ReadItem(reader));
+            }
+        }
+
+        ClipCursor? nextCursor = null;
+        if (items.Count > limit)
+        {
+            items.RemoveAt(items.Count - 1);
+            var last = items[^1];
+            nextCursor = new ClipCursor(last.CreatedAt.ToUnixTimeMilliseconds(), last.Id);
+        }
+
+        var total = await CountAsync(connection, search, filter, cancellationToken);
+        return new ClipPage(items, nextCursor, total);
+    }
+
+    public async Task<ClipItem?> GetClipAsync(long id, CancellationToken cancellationToken = default)
+    {
+        await using var connection = new SqliteConnection(_connectionString);
+        await connection.OpenAsync(cancellationToken);
+        await using var command = connection.CreateCommand();
+        command.CommandText = """
+            SELECT id, text, kind, source_app, created_at, is_favorite
+            FROM clips WHERE id = $id;
+            """;
+        command.Parameters.AddWithValue("$id", id);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        return await reader.ReadAsync(cancellationToken) ? ReadItem(reader) : null;
+    }
+
+    public async Task<long?> AddSnapshotAsync(
+        ClipboardSnapshot snapshot,
+        int historyLimit,
+        CancellationToken cancellationToken = default)
+    {
+        await using var connection = new SqliteConnection(_connectionString);
+        await connection.OpenAsync(cancellationToken);
+        await using var transaction = (SqliteTransaction)await connection.BeginTransactionAsync(cancellationToken);
+        var id = await InsertSnapshotAsync(connection, transaction, snapshot, null, false, cancellationToken);
+        if (id is not null)
+        {
+            await TrimAsync(connection, transaction, historyLimit, cancellationToken);
+        }
+        await transaction.CommitAsync(cancellationToken);
+        return id;
+    }
+
+    public async Task<int> ImportLegacyBatchAsync(
+        IReadOnlyList<(ClipboardSnapshot Snapshot, long LegacyId, bool Favorite)> snapshots,
+        int historyLimit,
+        CancellationToken cancellationToken = default)
+    {
+        await using var connection = new SqliteConnection(_connectionString);
+        await connection.OpenAsync(cancellationToken);
+        await using var transaction = (SqliteTransaction)await connection.BeginTransactionAsync(cancellationToken);
+        var imported = 0;
+        foreach (var entry in snapshots)
+        {
+            if (await InsertSnapshotAsync(
+                    connection,
+                    transaction,
+                    entry.Snapshot,
+                    entry.LegacyId,
+                    entry.Favorite,
+                    cancellationToken) is not null)
+            {
+                imported++;
+            }
+        }
+        await SetSettingAsync(connection, transaction, "ditto_migration_v1", "complete", cancellationToken);
+        await TrimAsync(connection, transaction, historyLimit, cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+        return imported;
+    }
+
+    public async Task<IReadOnlyList<ClipboardFormatData>> GetFormatsAsync(
+        long clipId,
+        CancellationToken cancellationToken = default)
+    {
+        var formats = new List<ClipboardFormatData>();
+        await using var connection = new SqliteConnection(_connectionString);
+        await connection.OpenAsync(cancellationToken);
+        await using var command = connection.CreateCommand();
+        command.CommandText = "SELECT format, data FROM clip_formats WHERE clip_id = $id ORDER BY format;";
+        command.Parameters.AddWithValue("$id", clipId);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            formats.Add(new ClipboardFormatData(reader.GetString(0), (byte[])reader[1]));
+        }
+        return formats;
+    }
+
+    public async Task<ClipboardFormatData?> GetImageDataAsync(long clipId, CancellationToken cancellationToken = default)
+    {
+        await using var connection = new SqliteConnection(_connectionString);
+        await connection.OpenAsync(cancellationToken);
+        await using var command = connection.CreateCommand();
+        command.CommandText = """
+            SELECT format, data FROM clip_formats
+            WHERE clip_id = $id AND format IN ('PNG', 'Bitmap', 'CF_DIB')
+            ORDER BY CASE format WHEN 'PNG' THEN 0 WHEN 'Bitmap' THEN 1 ELSE 2 END
+            LIMIT 1;
+            """;
+        command.Parameters.AddWithValue("$id", clipId);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        return await reader.ReadAsync(cancellationToken)
+            ? new ClipboardFormatData(reader.GetString(0), (byte[])reader[1])
+            : null;
+    }
+
+    public async Task SetFavoriteAsync(long clipId, bool isFavorite)
+    {
+        await using var connection = new SqliteConnection(_connectionString);
+        await connection.OpenAsync();
+        await using var command = connection.CreateCommand();
+        command.CommandText = "UPDATE clips SET is_favorite = $favorite WHERE id = $id;";
+        command.Parameters.AddWithValue("$id", clipId);
+        command.Parameters.AddWithValue("$favorite", isFavorite ? 1 : 0);
+        await command.ExecuteNonQueryAsync();
+    }
+
+    public async Task<bool> IsFavoriteAsync(long clipId)
+    {
+        await using var connection = new SqliteConnection(_connectionString);
+        await connection.OpenAsync();
+        await using var command = connection.CreateCommand();
+        command.CommandText = "SELECT is_favorite FROM clips WHERE id = $id;";
+        command.Parameters.AddWithValue("$id", clipId);
+        var value = await command.ExecuteScalarAsync();
+        return value is not null && value is not DBNull && Convert.ToInt64(value) == 1;
+    }
+
+    public async Task DeleteAsync(long clipId)
+    {
+        await using var connection = new SqliteConnection(_connectionString);
+        await connection.OpenAsync();
+        await using var command = connection.CreateCommand();
+        command.CommandText = "DELETE FROM clips WHERE id = $id;";
+        command.Parameters.AddWithValue("$id", clipId);
+        await command.ExecuteNonQueryAsync();
+    }
+
+    public async Task<int> ClearUnfavoritedAsync()
+    {
+        await using var connection = new SqliteConnection(_connectionString);
+        await connection.OpenAsync();
+        await using var command = connection.CreateCommand();
+        command.CommandText = "DELETE FROM clips WHERE is_favorite = 0;";
+        return await command.ExecuteNonQueryAsync();
+    }
+
+    public async Task<string?> GetSettingAsync(string key, CancellationToken cancellationToken = default)
+    {
+        await using var connection = new SqliteConnection(_connectionString);
+        await connection.OpenAsync(cancellationToken);
+        await using var command = connection.CreateCommand();
+        command.CommandText = "SELECT value FROM settings WHERE key = $key;";
+        command.Parameters.AddWithValue("$key", key);
+        return Convert.ToString(await command.ExecuteScalarAsync(cancellationToken));
+    }
+
+    public async Task SetSettingAsync(string key, string value, CancellationToken cancellationToken = default)
+    {
+        await using var connection = new SqliteConnection(_connectionString);
+        await connection.OpenAsync(cancellationToken);
+        await using var transaction = (SqliteTransaction)await connection.BeginTransactionAsync(cancellationToken);
+        await SetSettingAsync(connection, transaction, key, value, cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+    }
+
+    public async Task TrimAsync(int historyLimit, CancellationToken cancellationToken = default)
+    {
+        await using var connection = new SqliteConnection(_connectionString);
+        await connection.OpenAsync(cancellationToken);
+        await using var transaction = (SqliteTransaction)await connection.BeginTransactionAsync(cancellationToken);
+        await TrimAsync(connection, transaction, historyLimit, cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+    }
+
+    public async Task<string> QuickCheckAsync()
+    {
+        await using var connection = new SqliteConnection(_connectionString);
+        await connection.OpenAsync();
+        await using var command = connection.CreateCommand();
+        command.CommandText = "PRAGMA quick_check;";
+        return Convert.ToString(await command.ExecuteScalarAsync()) ?? "unknown";
+    }
+
+    private void InitializeDatabase()
+    {
+        using var connection = new SqliteConnection(_connectionString);
+        connection.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = """
+            PRAGMA journal_mode = WAL;
+            PRAGMA foreign_keys = ON;
+            CREATE TABLE IF NOT EXISTS clips (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                content_hash TEXT NOT NULL UNIQUE,
+                text TEXT NOT NULL DEFAULT '',
+                kind TEXT NOT NULL,
+                source_app TEXT NOT NULL DEFAULT '',
+                created_at INTEGER NOT NULL,
+                is_favorite INTEGER NOT NULL DEFAULT 0,
+                legacy_id INTEGER UNIQUE
+            );
+            CREATE TABLE IF NOT EXISTS clip_formats (
+                clip_id INTEGER NOT NULL REFERENCES clips(id) ON DELETE CASCADE,
+                format TEXT NOT NULL,
+                data BLOB NOT NULL,
+                PRIMARY KEY (clip_id, format)
+            );
+            CREATE TABLE IF NOT EXISTS settings (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS clips_order ON clips(created_at DESC, id DESC);
+            CREATE INDEX IF NOT EXISTS clips_kind ON clips(kind, created_at DESC, id DESC);
+            CREATE INDEX IF NOT EXISTS clips_favorite ON clips(is_favorite, created_at DESC, id DESC);
+            """;
+        command.ExecuteNonQuery();
+    }
+
+    private static async Task<long?> InsertSnapshotAsync(
+        SqliteConnection connection,
+        SqliteTransaction transaction,
+        ClipboardSnapshot snapshot,
+        long? legacyId,
+        bool favorite,
+        CancellationToken cancellationToken)
+    {
+        await using var command = connection.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = """
+            INSERT OR IGNORE INTO clips
+                (content_hash, text, kind, source_app, created_at, is_favorite, legacy_id)
+            VALUES ($hash, $text, $kind, $source, $created, $favorite, $legacy);
+            SELECT CASE WHEN changes() = 1 THEN last_insert_rowid() ELSE NULL END;
+            """;
+        command.Parameters.AddWithValue("$hash", snapshot.ContentHash);
+        command.Parameters.AddWithValue("$text", snapshot.Text);
+        command.Parameters.AddWithValue("$kind", KindToStorage(snapshot.Kind));
+        command.Parameters.AddWithValue("$source", snapshot.SourceApp);
+        command.Parameters.AddWithValue("$created", snapshot.CreatedAt.ToUnixTimeMilliseconds());
+        command.Parameters.AddWithValue("$favorite", favorite ? 1 : 0);
+        command.Parameters.AddWithValue("$legacy", legacyId is null ? DBNull.Value : legacyId.Value);
+        var scalar = await command.ExecuteScalarAsync(cancellationToken);
+        if (scalar is null || scalar is DBNull)
+        {
+            return null;
+        }
+
+        var id = Convert.ToInt64(scalar);
+        foreach (var format in snapshot.Formats.GroupBy(item => item.Format, StringComparer.OrdinalIgnoreCase).Select(group => group.First()))
+        {
+            await using var formatCommand = connection.CreateCommand();
+            formatCommand.Transaction = transaction;
+            formatCommand.CommandText = "INSERT INTO clip_formats (clip_id, format, data) VALUES ($id, $format, $data);";
+            formatCommand.Parameters.AddWithValue("$id", id);
+            formatCommand.Parameters.AddWithValue("$format", format.Format);
+            formatCommand.Parameters.Add("$data", SqliteType.Blob).Value = format.Data;
+            await formatCommand.ExecuteNonQueryAsync(cancellationToken);
+        }
+        return id;
+    }
+
+    private static async Task TrimAsync(
+        SqliteConnection connection,
+        SqliteTransaction transaction,
+        int historyLimit,
+        CancellationToken cancellationToken)
+    {
+        historyLimit = Math.Clamp(historyLimit, 100, 100000);
+        await using var command = connection.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = """
+            DELETE FROM clips
+            WHERE is_favorite = 0
+              AND id NOT IN (
+                  SELECT id FROM clips
+                  WHERE is_favorite = 0
+                  ORDER BY created_at DESC, id DESC
+                  LIMIT $limit
+              );
+            """;
+        command.Parameters.AddWithValue("$limit", historyLimit);
+        await command.ExecuteNonQueryAsync(cancellationToken);
+    }
+
+    private static async Task SetSettingAsync(
+        SqliteConnection connection,
+        SqliteTransaction transaction,
+        string key,
+        string value,
+        CancellationToken cancellationToken)
+    {
+        await using var command = connection.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = """
+            INSERT INTO settings (key, value) VALUES ($key, $value)
+            ON CONFLICT(key) DO UPDATE SET value = excluded.value;
+            """;
+        command.Parameters.AddWithValue("$key", key);
+        command.Parameters.AddWithValue("$value", value);
+        await command.ExecuteNonQueryAsync(cancellationToken);
+    }
+
+    private static async Task<int> CountAsync(
+        SqliteConnection connection,
+        string search,
+        string filter,
+        CancellationToken cancellationToken)
+    {
+        var clauses = new List<string> { "1 = 1" };
+        if (!string.IsNullOrEmpty(search))
+        {
+            clauses.Add("(text LIKE $search ESCAPE '\\' COLLATE NOCASE OR source_app LIKE $search ESCAPE '\\' COLLATE NOCASE)");
+        }
+        clauses.Add(filter switch
+        {
+            "text" => "kind NOT IN ('image', 'file')",
+            "image" => "kind = 'image'",
+            "file" => "kind = 'file'",
+            "favorite" => "is_favorite = 1",
+            _ => "1 = 1"
+        });
+        await using var command = connection.CreateCommand();
+        command.CommandText = $"SELECT COUNT(*) FROM clips WHERE {string.Join(" AND ", clauses)};";
+        AddSearchParameters(command, search);
+        return Convert.ToInt32(await command.ExecuteScalarAsync(cancellationToken));
+    }
+
+    private static void AddSearchParameters(SqliteCommand command, string search)
+    {
+        if (!string.IsNullOrEmpty(search))
+        {
+            var escaped = search.Replace("\\", "\\\\").Replace("%", "\\%").Replace("_", "\\_");
+            command.Parameters.AddWithValue("$search", $"%{escaped}%");
+        }
+    }
+
+    private static ClipItem ReadItem(SqliteDataReader reader) => new()
+    {
+        Id = reader.GetInt64(0),
+        Text = reader.GetString(1),
+        Kind = StorageToKind(reader.GetString(2)),
+        SourceApp = string.IsNullOrWhiteSpace(reader.GetString(3)) ? "本机" : reader.GetString(3),
+        CreatedAt = DateTimeOffset.FromUnixTimeMilliseconds(reader.GetInt64(4)),
+        IsFavorite = reader.GetInt64(5) == 1
+    };
+
+    private static string KindToStorage(ClipKind kind) => kind switch
+    {
+        ClipKind.Image => "image",
+        ClipKind.File => "file",
+        ClipKind.Code => "code",
+        ClipKind.Link => "link",
+        ClipKind.Color => "color",
+        _ => "text"
+    };
+
+    private static ClipKind StorageToKind(string kind) => kind switch
+    {
+        "image" => ClipKind.Image,
+        "file" => ClipKind.File,
+        "code" => ClipKind.Code,
+        "link" => ClipKind.Link,
+        "color" => ClipKind.Color,
+        _ => ClipKind.Text
+    };
+}
