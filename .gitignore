@@ -16,6 +16,7 @@ TestResults/
 # Local QA evidence and design iterations
 audit/
 design/
+design-qa/
 design-qa.md
 output/
 qa-results/
