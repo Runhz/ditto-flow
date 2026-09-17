@@ -1,4 +1,5 @@
 using System.Collections.Specialized;
+using System.IO;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -14,7 +15,7 @@ namespace DittoFlow.Services;
 public sealed partial class ClipboardMonitor
 {
     private const string RegistryPath = @"HKEY_CURRENT_USER\Software\DittoFlow";
-    private int _ignoredUpdates;
+    private uint _ignoredSequence;
 
     public ClipboardMonitor()
     {
@@ -23,17 +24,9 @@ public sealed partial class ClipboardMonitor
 
     public bool IsPaused { get; private set; }
 
-    public void IgnoreNextUpdate() => Interlocked.Increment(ref _ignoredUpdates);
+    public void IgnoreCurrentClipboardUpdate() => Volatile.Write(ref _ignoredSequence, NativeMethods.GetClipboardSequenceNumber());
 
-    public bool ConsumeIgnoredUpdate()
-    {
-        while (true)
-        {
-            var value = Volatile.Read(ref _ignoredUpdates);
-            if (value <= 0) return false;
-            if (Interlocked.CompareExchange(ref _ignoredUpdates, value - 1, value) == value) return true;
-        }
-    }
+    internal static bool IsOwnUpdate(uint current, uint ignored) => current != 0 && current == ignored;
 
     public void TogglePaused()
     {
@@ -43,13 +36,15 @@ public sealed partial class ClipboardMonitor
 
     public async Task<ClipboardSnapshot?> CaptureAsync(string sourceApp, CancellationToken cancellationToken = default)
     {
-        if (IsPaused || ConsumeIgnoredUpdate()) return null;
+        if (IsPaused || IsOwnUpdate(NativeMethods.GetClipboardSequenceNumber(), Volatile.Read(ref _ignoredSequence))) return null;
         for (var attempt = 0; attempt < 5; attempt++)
         {
             cancellationToken.ThrowIfCancellationRequested();
             try
             {
-                return Capture(sourceApp);
+                var snapshot = Capture(sourceApp);
+                if (IsOwnUpdate(NativeMethods.GetClipboardSequenceNumber(), Volatile.Read(ref _ignoredSequence))) return null;
+                return snapshot;
             }
             catch (System.Runtime.InteropServices.COMException) when (attempt < 4)
             {
@@ -63,6 +58,11 @@ public sealed partial class ClipboardMonitor
     {
         var dataObject = System.Windows.Clipboard.GetDataObject();
         if (dataObject is null) return null;
+        return CaptureDataObject(dataObject, sourceApp);
+    }
+
+    internal static ClipboardSnapshot? CaptureDataObject(System.Windows.IDataObject dataObject, string sourceApp)
+    {
         var formats = new List<ClipboardFormatData>();
         var text = ReadText(dataObject);
 
@@ -73,26 +73,27 @@ public sealed partial class ClipboardMonitor
             formats.Add(new ClipboardFormatData(DataFormats.UnicodeText, Encoding.UTF8.GetBytes(text)));
         }
 
-        var files = System.Windows.Clipboard.ContainsFileDropList()
-            ? System.Windows.Clipboard.GetFileDropList()
-            : null;
-        if (files is { Count: > 0 })
+        var files = dataObject.GetDataPresent(DataFormats.FileDrop, true)
+            ? dataObject.GetData(DataFormats.FileDrop, true) switch
+            {
+                string[] paths => paths,
+                StringCollection collection => collection.Cast<string>().ToArray(),
+                _ => []
+            }
+            : [];
+        if (files.Length > 0)
         {
-            var paths = files.Cast<string>().ToArray();
-            formats.Add(new ClipboardFormatData(DataFormats.FileDrop, JsonSerializer.SerializeToUtf8Bytes(paths)));
-            if (string.IsNullOrWhiteSpace(text)) text = string.Join(Environment.NewLine, paths);
+            formats.Add(new ClipboardFormatData(DataFormats.FileDrop, JsonSerializer.SerializeToUtf8Bytes(files)));
+            if (string.IsNullOrWhiteSpace(text)) text = string.Join(Environment.NewLine, files);
         }
 
-        var bitmap = System.Windows.Clipboard.ContainsImage() ? System.Windows.Clipboard.GetImage() : null;
-        if (bitmap is not null)
-        {
-            formats.Add(new ClipboardFormatData("PNG", ImageCodec.EncodePng(bitmap)));
-        }
+        var image = ReadImage(dataObject);
+        if (image is not null) formats.Add(new ClipboardFormatData("PNG", image));
 
         if (formats.Count == 0) return null;
-        var kind = files is { Count: > 0 }
+        var kind = files.Length > 0
             ? ClipKind.File
-            : bitmap is not null ? ClipKind.Image : DetectTextKind(text);
+            : image is not null ? ClipKind.Image : DetectTextKind(text);
         var hash = ComputeHash(formats);
         return new ClipboardSnapshot(text, kind, sourceApp, formats, DateTimeOffset.Now, hash);
     }
@@ -140,6 +141,67 @@ public sealed partial class ClipboardMonitor
         {
             formats.Add(new ClipboardFormatData(name, Encoding.UTF8.GetBytes(value)));
         }
+    }
+
+    internal static byte[]? ReadImage(System.Windows.IDataObject dataObject)
+    {
+        // Many browsers and image editors advertise PNG or DIB but not WPF's Bitmap format.
+        foreach (var name in new[] { "PNG", "image/png" })
+        {
+            try
+            {
+                if (!dataObject.GetDataPresent(name, false)) continue;
+                var bytes = ReadImageBytes(dataObject.GetData(name, false));
+                if (bytes is { Length: > 0 } && ImageCodec.DecodeBitmap(bytes) is not null) return bytes;
+            }
+            catch (System.Runtime.InteropServices.COMException) { throw; }
+            catch (Exception exception) when (exception is IOException or ArgumentException or NotSupportedException) { }
+        }
+
+        try
+        {
+            if (dataObject.GetDataPresent(DataFormats.Bitmap, true))
+            {
+                switch (dataObject.GetData(DataFormats.Bitmap, true))
+                {
+                    case System.Windows.Media.Imaging.BitmapSource bitmap:
+                        return ImageCodec.EncodePng(bitmap);
+                    case System.Drawing.Image drawingImage:
+                        using (var stream = new MemoryStream())
+                        {
+                            drawingImage.Save(stream, System.Drawing.Imaging.ImageFormat.Png);
+                            return stream.ToArray();
+                        }
+                }
+            }
+        }
+        catch (System.Runtime.InteropServices.COMException) { throw; }
+        catch (Exception exception) when (exception is IOException or ArgumentException or NotSupportedException) { }
+
+        foreach (var name in new[] { "DeviceIndependentBitmap", "DeviceIndependentBitmapV5", "CF_DIB", "CF_DIBV5" })
+        {
+            try
+            {
+                if (!dataObject.GetDataPresent(name, false)) continue;
+                var bytes = ReadImageBytes(dataObject.GetData(name, false));
+                if (bytes is not { Length: > 0 }) continue;
+                var bitmap = ImageCodec.DecodeBitmap(bytes, isDib: true);
+                if (bitmap is not null) return ImageCodec.EncodePng(bitmap);
+            }
+            catch (System.Runtime.InteropServices.COMException) { throw; }
+            catch (Exception exception) when (exception is IOException or ArgumentException or NotSupportedException) { }
+        }
+        return null;
+    }
+
+    private static byte[]? ReadImageBytes(object? value)
+    {
+        if (value is byte[] bytes) return bytes;
+        if (value is not Stream stream) return null;
+        using var copy = new MemoryStream();
+        if (stream.CanSeek) stream.Position = 0;
+        stream.CopyTo(copy);
+        return copy.ToArray();
     }
 
     [GeneratedRegex(@"^(#|0x)?[0-9a-fA-F]{6,8}$", RegexOptions.CultureInvariant)]

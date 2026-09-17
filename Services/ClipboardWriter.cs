@@ -124,7 +124,7 @@ public sealed class ClipboardWriter
             try
             {
                 write();
-                _monitor.IgnoreNextUpdate();
+                _monitor.IgnoreCurrentClipboardUpdate();
                 return true;
             }
             catch (COMException) when (attempt < 7)

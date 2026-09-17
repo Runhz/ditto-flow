@@ -60,6 +60,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     private bool _isLoading;
     private bool _hasDeferredNewest;
     private int _loadRequestVersion;
+    private int _historyRevision;
     private int _totalCount;
     private ClipCursor? _nextCursor;
     private string? _loadedSearch;
@@ -186,14 +187,16 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         SearchBox.Focus();
         Keyboard.Focus(SearchBox);
         SearchBox.SelectAll();
-        if (Items.Count == 0
-            || _hasDeferredNewest
-            || !string.Equals(_loadedSearch, CurrentQuery(), StringComparison.Ordinal)
-            || !string.Equals(_loadedFilter, _filter, StringComparison.Ordinal))
+        if (ShouldRefreshOnOpen(Items.Count, _hasDeferredNewest, _loadedSearch, CurrentQuery(), _loadedFilter, _filter))
         {
             await LoadFirstPageAsync(true);
         }
     }
+
+    internal static bool ShouldRefreshOnOpen(int itemCount, bool hasDeferredNewest, string? loadedSearch, string currentSearch, string? loadedFilter, string currentFilter) =>
+        itemCount == 0 || hasDeferredNewest
+        || !string.Equals(loadedSearch, currentSearch, StringComparison.Ordinal)
+        || !string.Equals(loadedFilter, currentFilter, StringComparison.Ordinal);
 
     public void SetQaSearch(string value)
     {
@@ -233,6 +236,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     private async Task LoadFirstPageAsync(bool preserveSelection)
     {
         var requestVersion = ++_loadRequestVersion;
+        var historyRevision = _historyRevision;
         var query = CurrentQuery();
         var filter = _filter;
         var selectedId = preserveSelection ? SelectedItem?.Id : null;
@@ -248,12 +252,14 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             _totalCount = page.TotalCount;
             _loadedSearch = query;
             _loadedFilter = filter;
-            _hasDeferredNewest = false;
+            _hasDeferredNewest = _historyRevision != historyRevision;
             SelectedItem = selectedId is null ? Items.FirstOrDefault() : Items.FirstOrDefault(item => item.Id == selectedId) ?? Items.FirstOrDefault();
             UpdateResultState();
             _ = Dispatcher.BeginInvoke(
                 new Action(() => _ = LoadVisibleThumbnailsAsync()),
                 DispatcherPriority.Background);
+            if (_hasDeferredNewest && IsVisible && (_clipScrollViewer?.VerticalOffset ?? 0) <= 1)
+                _ = Dispatcher.BeginInvoke(new Action(() => _ = LoadFirstPageAsync(true)), DispatcherPriority.Background);
         }
         catch (OperationCanceledException) { }
         catch (Exception exception)
@@ -333,7 +339,11 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             var snapshot = await _monitor.CaptureAsync(source);
             if (snapshot is null) return;
             var id = await _repository.AddSnapshotAsync(snapshot, _settings.HistoryLimit);
-            if (id is null || !IsVisible) return;
+            if (id is null) return;
+            _historyRevision++;
+            _hasDeferredNewest = true;
+            if (!IsVisible) return;
+            if (_isLoading) return;
             if (_filter != "all" || !string.IsNullOrWhiteSpace(CurrentQuery())) { _hasDeferredNewest = true; return; }
             EnsureScrollViewer();
             if ((_clipScrollViewer?.VerticalOffset ?? 0) > 8)
@@ -344,12 +354,16 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             }
             var item = await _repository.GetClipAsync(id.Value);
             if (item is null) return;
+            if (Items.Any(existing => existing.Id == item.Id)) return;
+            var currentRevision = _historyRevision;
+            _hasDeferredNewest = false;
             Items.Insert(0, item);
             RenumberItems();
             _totalCount++;
             if (Items.Count > PageSize && _nextCursor is not null) Items.RemoveAt(Items.Count - 1);
             UpdateResultState();
             if (item.Kind == ClipKind.Image) await LoadThumbnailAsync(item);
+            if (_historyRevision != currentRevision) _hasDeferredNewest = true;
         }
         catch (Exception exception) { Debug.WriteLine(exception); }
     }
@@ -478,7 +492,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     private async void ClipList_ScrollChanged(object sender, ScrollChangedEventArgs e)
     {
         _clipScrollViewer ??= e.OriginalSource as ScrollViewer;
-        if (e.VerticalOffset <= 1 && _hasDeferredNewest) await LoadFirstPageAsync(true);
+        if (e.VerticalOffset <= 1 && _hasDeferredNewest && !_isLoading) await LoadFirstPageAsync(true);
         else if (e.VerticalOffset + e.ViewportHeight >= e.ExtentHeight - 100) await LoadNextPageAsync();
         await LoadVisibleThumbnailsAsync();
     }

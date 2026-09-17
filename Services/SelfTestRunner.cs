@@ -1,6 +1,9 @@
 using System.IO;
 using System.Text;
 using System.Text.Json;
+using System.Windows;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
 using DittoFlow.Models;
 
 namespace DittoFlow.Services;
@@ -48,6 +51,17 @@ public static class SelfTestRunner
             checks["privacy_exclusion_match"] = AppSettings.MatchesExcludedApps("1Password, WeChat", "WeChat.exe", "微信")
                                                 && AppSettings.MatchesExcludedApps("微信", "WeChat", "微信")
                                                 && !AppSettings.MatchesExcludedApps("KeePass", "chrome", "Google Chrome");
+            checks["own_clipboard_sequence"] = ClipboardMonitor.IsOwnUpdate(42, 42)
+                                                    && !ClipboardMonitor.IsOwnUpdate(43, 42)
+                                                    && !ClipboardMonitor.IsOwnUpdate(0, 0);
+            checks["hidden_newest_refresh"] = MainWindow.ShouldRefreshOnOpen(100, true, "", "", "all", "all")
+                                               && !MainWindow.ShouldRefreshOnOpen(100, false, "", "", "all", "all");
+            var imageChecks = await TestImageFormatsAsync();
+            checks["png_stream_capture"] = imageChecks.PngStream;
+            checks["bitmap_capture"] = imageChecks.Bitmap;
+            checks["gdi_bitmap_capture"] = imageChecks.GdiBitmap;
+            checks["dib_capture"] = imageChecks.Dib;
+            checks["image_with_text_classification"] = imageChecks.ImageWithText;
 
             var testDirectory = Path.Combine(Path.GetTempPath(), $"ditto-flow-tests-{Guid.NewGuid():N}");
             var repository = new ClipRepository(Path.Combine(testDirectory, "history.db"));
@@ -106,6 +120,16 @@ public static class SelfTestRunner
                                                                   && favoriteOnlyPage.TotalCount == 1
                                                                   && favoriteOnlyPage.Items[0].Id == testClipId
                                                                   && favoriteOnlyPage.Items[0].IsFavorite;
+                var imageId = imageChecks.Snapshot is null
+                    ? null
+                    : await repository.AddSnapshotAsync(imageChecks.Snapshot, 500);
+                var imagePage = await repository.GetClipsAsync("", "image", null, 100);
+                var storedImage = imageId is null ? null : await repository.GetImageDataAsync(imageId.Value);
+                checks["image_storage_round_trip"] = imageId is not null
+                                                     && imagePage.TotalCount == 1
+                                                     && imagePage.Items[0].Id == imageId
+                                                     && storedImage?.Format == "PNG"
+                                                     && ImageCodec.DecodeBitmap(storedImage.Data) is not null;
                 checks["database_quick_check"] = await repository.QuickCheckAsync();
 
                 var legacyPath = Path.Combine(testDirectory, "legacy.db");
@@ -175,5 +199,54 @@ public static class SelfTestRunner
             INSERT INTO Data VALUES(2, 2, 'CF_UNICODETEXT', X'00');
             """;
         await command.ExecuteNonQueryAsync();
+    }
+
+    private static Task<(bool PngStream, bool Bitmap, bool GdiBitmap, bool Dib, bool ImageWithText, ClipboardSnapshot? Snapshot)> TestImageFormatsAsync()
+    {
+        var result = new TaskCompletionSource<(bool, bool, bool, bool, bool, ClipboardSnapshot?)>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var thread = new Thread(() =>
+        {
+            try
+            {
+                var pixels = new byte[] { 20, 110, 230, 255, 250, 70, 90, 255, 50, 170, 100, 255, 240, 200, 80, 255 };
+                var bitmap = BitmapSource.Create(2, 2, 96, 96, PixelFormats.Bgra32, null, pixels, 8);
+                var png = ImageCodec.EncodePng(bitmap);
+                var pngData = new System.Windows.DataObject();
+                pngData.SetData("PNG", new MemoryStream(png), false);
+                var pngSnapshot = ClipboardMonitor.CaptureDataObject(pngData, "测试图片");
+                var pngOk = pngSnapshot?.Kind == ClipKind.Image
+                            && pngSnapshot.Formats.Any(format => format.Format == "PNG" && format.Data.SequenceEqual(png));
+
+                var bitmapData = new System.Windows.DataObject();
+                bitmapData.SetImage(bitmap);
+                var bitmapSnapshot = ClipboardMonitor.CaptureDataObject(bitmapData, "测试图片");
+                var bitmapOk = bitmapSnapshot?.Kind == ClipKind.Image
+                               && bitmapSnapshot.Formats.Any(format => format.Format == "PNG" && ImageCodec.DecodeBitmap(format.Data) is not null);
+
+                using var drawingBitmap = new System.Drawing.Bitmap(2, 2);
+                var gdiData = new System.Windows.DataObject();
+                gdiData.SetData(System.Windows.DataFormats.Bitmap, drawingBitmap, false);
+                var gdiSnapshot = ClipboardMonitor.CaptureDataObject(gdiData, "测试图片");
+                var gdiOk = gdiSnapshot?.Kind == ClipKind.Image
+                            && gdiSnapshot.Formats.Any(format => format.Format == "PNG" && ImageCodec.DecodeBitmap(format.Data) is not null);
+                using var bmpStream = new MemoryStream();
+                drawingBitmap.Save(bmpStream, System.Drawing.Imaging.ImageFormat.Bmp);
+                var dib = bmpStream.ToArray()[14..];
+                var dibData = new System.Windows.DataObject();
+                dibData.SetData("DeviceIndependentBitmap", new MemoryStream(dib), false);
+                var dibSnapshot = ClipboardMonitor.CaptureDataObject(dibData, "测试图片");
+                var dibOk = dibSnapshot?.Kind == ClipKind.Image
+                            && dibSnapshot.Formats.Any(format => format.Format == "PNG" && ImageCodec.DecodeBitmap(format.Data) is not null);
+
+                pngData.SetText("图片说明");
+                var mixedSnapshot = ClipboardMonitor.CaptureDataObject(pngData, "测试图片");
+                var mixedOk = mixedSnapshot?.Kind == ClipKind.Image && mixedSnapshot.Text == "图片说明";
+                result.SetResult((pngOk, bitmapOk, gdiOk, dibOk, mixedOk, pngSnapshot));
+            }
+            catch (Exception exception) { result.SetException(exception); }
+        });
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        return result.Task;
     }
 }
