@@ -187,16 +187,8 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         SearchBox.Focus();
         Keyboard.Focus(SearchBox);
         SearchBox.SelectAll();
-        if (ShouldRefreshOnOpen(Items.Count, _hasDeferredNewest, _loadedSearch, CurrentQuery(), _loadedFilter, _filter))
-        {
-            await LoadFirstPageAsync(true);
-        }
+        await LoadFirstPageAsync(true);
     }
-
-    internal static bool ShouldRefreshOnOpen(int itemCount, bool hasDeferredNewest, string? loadedSearch, string currentSearch, string? loadedFilter, string currentFilter) =>
-        itemCount == 0 || hasDeferredNewest
-        || !string.Equals(loadedSearch, currentSearch, StringComparison.Ordinal)
-        || !string.Equals(loadedFilter, currentFilter, StringComparison.Ordinal);
 
     public void SetQaSearch(string value)
     {
@@ -338,8 +330,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             if (_settings.IsProcessExcluded(processName, source)) return;
             var snapshot = await _monitor.CaptureAsync(source);
             if (snapshot is null) return;
-            var id = await _repository.AddSnapshotAsync(snapshot, _settings.HistoryLimit);
-            if (id is null) return;
+            var write = await _repository.AddSnapshotAsync(snapshot, _settings.HistoryLimit);
             _historyRevision++;
             _hasDeferredNewest = true;
             if (!IsVisible) return;
@@ -352,14 +343,15 @@ public partial class MainWindow : Window, INotifyPropertyChanged
                 ResultSummary = "有新记录 · 回到顶部后显示";
                 return;
             }
-            var item = await _repository.GetClipAsync(id.Value);
+            var item = await _repository.GetClipAsync(write.Id);
             if (item is null) return;
-            if (Items.Any(existing => existing.Id == item.Id)) return;
+            var existing = Items.FirstOrDefault(candidate => candidate.Id == item.Id);
+            if (existing is not null) Items.Remove(existing);
             var currentRevision = _historyRevision;
             _hasDeferredNewest = false;
             Items.Insert(0, item);
             RenumberItems();
-            _totalCount++;
+            if (write.IsNew) _totalCount++;
             if (Items.Count > PageSize && _nextCursor is not null) Items.RemoveAt(Items.Count - 1);
             UpdateResultState();
             if (item.Kind == ClipKind.Image) await LoadThumbnailAsync(item);

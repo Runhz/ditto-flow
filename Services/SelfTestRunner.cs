@@ -54,8 +54,6 @@ public static class SelfTestRunner
             checks["own_clipboard_sequence"] = ClipboardMonitor.IsOwnUpdate(42, 42)
                                                     && !ClipboardMonitor.IsOwnUpdate(43, 42)
                                                     && !ClipboardMonitor.IsOwnUpdate(0, 0);
-            checks["hidden_newest_refresh"] = MainWindow.ShouldRefreshOnOpen(100, true, "", "", "all", "all")
-                                               && !MainWindow.ShouldRefreshOnOpen(100, false, "", "", "all", "all");
             var imageChecks = await TestImageFormatsAsync();
             checks["png_stream_capture"] = imageChecks.PngStream;
             checks["bitmap_capture"] = imageChecks.Bitmap;
@@ -96,7 +94,7 @@ public static class SelfTestRunner
                 checks["literal_wildcard_search"] = literalPage.TotalCount == 1;
 
                 var duplicate = new ClipboardFormatData("UnicodeText", Encoding.UTF8.GetBytes("pagination item 229"));
-                var duplicateId = await repository.AddSnapshotAsync(
+                var duplicateWrite = await repository.AddSnapshotAsync(
                     new ClipboardSnapshot(
                         "pagination item 229",
                         ClipKind.Text,
@@ -105,7 +103,12 @@ public static class SelfTestRunner
                         DateTimeOffset.Now,
                         ClipboardMonitor.ComputeHash([duplicate])),
                     500);
-                checks["content_deduplication"] = duplicateId is null;
+                var duplicatePage = await repository.GetClipsAsync("", "all", null, 100);
+                checks["content_deduplication"] = !duplicateWrite.IsNew
+                                                    && duplicateWrite.Id == firstPage.Items[0].Id
+                                                    && duplicatePage.TotalCount == 230;
+                checks["duplicate_moves_to_top"] = duplicatePage.Items[0].Id == duplicateWrite.Id
+                                                    && duplicatePage.Items[0].SourceApp == "other";
 
                 var testClipId = firstPage.Items[0].Id;
                 await repository.SetFavoriteAsync(testClipId, true);
@@ -120,14 +123,14 @@ public static class SelfTestRunner
                                                                   && favoriteOnlyPage.TotalCount == 1
                                                                   && favoriteOnlyPage.Items[0].Id == testClipId
                                                                   && favoriteOnlyPage.Items[0].IsFavorite;
-                var imageId = imageChecks.Snapshot is null
-                    ? null
+                var imageWrite = imageChecks.Snapshot is null
+                    ? (ClipWriteResult?)null
                     : await repository.AddSnapshotAsync(imageChecks.Snapshot, 500);
                 var imagePage = await repository.GetClipsAsync("", "image", null, 100);
-                var storedImage = imageId is null ? null : await repository.GetImageDataAsync(imageId.Value);
-                checks["image_storage_round_trip"] = imageId is not null
+                var storedImage = imageWrite is null ? null : await repository.GetImageDataAsync(imageWrite.Value.Id);
+                checks["image_storage_round_trip"] = imageWrite is not null
                                                      && imagePage.TotalCount == 1
-                                                     && imagePage.Items[0].Id == imageId
+                                                     && imagePage.Items[0].Id == imageWrite.Value.Id
                                                      && storedImage?.Format == "PNG"
                                                      && ImageCodec.DecodeBitmap(storedImage.Data) is not null;
                 checks["database_quick_check"] = await repository.QuickCheckAsync();

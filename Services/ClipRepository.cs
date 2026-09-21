@@ -109,7 +109,7 @@ public sealed class ClipRepository
         return await reader.ReadAsync(cancellationToken) ? ReadItem(reader) : null;
     }
 
-    public async Task<long?> AddSnapshotAsync(
+    public async Task<ClipWriteResult> AddSnapshotAsync(
         ClipboardSnapshot snapshot,
         int historyLimit,
         CancellationToken cancellationToken = default)
@@ -117,13 +117,10 @@ public sealed class ClipRepository
         await using var connection = new SqliteConnection(_connectionString);
         await connection.OpenAsync(cancellationToken);
         await using var transaction = (SqliteTransaction)await connection.BeginTransactionAsync(cancellationToken);
-        var id = await InsertSnapshotAsync(connection, transaction, snapshot, null, false, cancellationToken);
-        if (id is not null)
-        {
-            await TrimAsync(connection, transaction, historyLimit, cancellationToken);
-        }
+        var result = await InsertSnapshotAsync(connection, transaction, snapshot, null, false, cancellationToken);
+        await TrimAsync(connection, transaction, historyLimit, cancellationToken);
         await transaction.CommitAsync(cancellationToken);
-        return id;
+        return result;
     }
 
     public async Task<int> ImportLegacyBatchAsync(
@@ -137,13 +134,13 @@ public sealed class ClipRepository
         var imported = 0;
         foreach (var entry in snapshots)
         {
-            if (await InsertSnapshotAsync(
+            if ((await InsertSnapshotAsync(
                     connection,
                     transaction,
                     entry.Snapshot,
                     entry.LegacyId,
                     entry.Favorite,
-                    cancellationToken) is not null)
+                    cancellationToken)).IsNew)
             {
                 imported++;
             }
@@ -303,7 +300,7 @@ public sealed class ClipRepository
         command.ExecuteNonQuery();
     }
 
-    private static async Task<long?> InsertSnapshotAsync(
+    private static async Task<ClipWriteResult> InsertSnapshotAsync(
         SqliteConnection connection,
         SqliteTransaction transaction,
         ClipboardSnapshot snapshot,
@@ -317,7 +314,6 @@ public sealed class ClipRepository
             INSERT OR IGNORE INTO clips
                 (content_hash, text, kind, source_app, created_at, is_favorite, legacy_id)
             VALUES ($hash, $text, $kind, $source, $created, $favorite, $legacy);
-            SELECT CASE WHEN changes() = 1 THEN last_insert_rowid() ELSE NULL END;
             """;
         command.Parameters.AddWithValue("$hash", snapshot.ContentHash);
         command.Parameters.AddWithValue("$text", snapshot.Text);
@@ -326,13 +322,45 @@ public sealed class ClipRepository
         command.Parameters.AddWithValue("$created", snapshot.CreatedAt.ToUnixTimeMilliseconds());
         command.Parameters.AddWithValue("$favorite", favorite ? 1 : 0);
         command.Parameters.AddWithValue("$legacy", legacyId is null ? DBNull.Value : legacyId.Value);
-        var scalar = await command.ExecuteScalarAsync(cancellationToken);
-        if (scalar is null || scalar is DBNull)
+        var isNew = await command.ExecuteNonQueryAsync(cancellationToken) == 1;
+
+        long id;
+        if (isNew)
         {
-            return null;
+            await using var idCommand = connection.CreateCommand();
+            idCommand.Transaction = transaction;
+            idCommand.CommandText = "SELECT last_insert_rowid();";
+            id = Convert.ToInt64(await idCommand.ExecuteScalarAsync(cancellationToken));
+        }
+        else
+        {
+            await using var existingCommand = connection.CreateCommand();
+            existingCommand.Transaction = transaction;
+            existingCommand.CommandText = legacyId is null
+                ? "SELECT id FROM clips WHERE content_hash = $hash;"
+                : "SELECT id FROM clips WHERE content_hash = $hash OR legacy_id = $legacy LIMIT 1;";
+            existingCommand.Parameters.AddWithValue("$hash", snapshot.ContentHash);
+            if (legacyId is not null) existingCommand.Parameters.AddWithValue("$legacy", legacyId.Value);
+            id = Convert.ToInt64(await existingCommand.ExecuteScalarAsync(cancellationToken));
+            if (legacyId is null)
+            {
+                await using var updateCommand = connection.CreateCommand();
+                updateCommand.Transaction = transaction;
+                updateCommand.CommandText = """
+                    UPDATE clips
+                    SET text = $text, kind = $kind, source_app = $source, created_at = $created
+                    WHERE id = $id;
+                    """;
+                updateCommand.Parameters.AddWithValue("$text", snapshot.Text);
+                updateCommand.Parameters.AddWithValue("$kind", KindToStorage(snapshot.Kind));
+                updateCommand.Parameters.AddWithValue("$source", snapshot.SourceApp);
+                updateCommand.Parameters.AddWithValue("$created", snapshot.CreatedAt.ToUnixTimeMilliseconds());
+                updateCommand.Parameters.AddWithValue("$id", id);
+                await updateCommand.ExecuteNonQueryAsync(cancellationToken);
+            }
+            return new ClipWriteResult(id, false);
         }
 
-        var id = Convert.ToInt64(scalar);
         foreach (var format in snapshot.Formats.GroupBy(item => item.Format, StringComparer.OrdinalIgnoreCase).Select(group => group.First()))
         {
             await using var formatCommand = connection.CreateCommand();
@@ -343,7 +371,7 @@ public sealed class ClipRepository
             formatCommand.Parameters.Add("$data", SqliteType.Blob).Value = format.Data;
             await formatCommand.ExecuteNonQueryAsync(cancellationToken);
         }
-        return id;
+        return new ClipWriteResult(id, true);
     }
 
     private static async Task TrimAsync(

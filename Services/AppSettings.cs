@@ -9,7 +9,7 @@ public sealed class AppSettings
 
     public int HistoryLimit
     {
-        get => Math.Clamp(Convert.ToInt32(Registry.GetValue(FlowRegistryPath, "HistoryLimit", 2000)), 100, 100000);
+        get => Math.Clamp(Convert.ToInt32(Registry.GetValue(FlowRegistryPath, "HistoryLimit", 100)), 100, 100000);
         set => Registry.SetValue(FlowRegistryPath, "HistoryLimit", Math.Clamp(value, 100, 100000), RegistryValueKind.DWord);
     }
 

@@ -12,7 +12,7 @@
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
     <AssemblyName>DittoFlow</AssemblyName>
     <RootNamespace>DittoFlow</RootNamespace>
-    <Version>2.4.1</Version>
+    <Version>2.4.2</Version>
     <Authors>Local custom build</Authors>
     <Product>Ditto Flow</Product>
   </PropertyGroup>

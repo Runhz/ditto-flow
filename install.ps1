@@ -148,7 +148,7 @@ $uninstallCommand = "`"$powershellPath`" -NoProfile -ExecutionPolicy Bypass -Fil
 $estimatedSize = [int][Math]::Ceiling(
     ((Get-ChildItem -LiteralPath $installPath -Recurse -File | Measure-Object Length -Sum).Sum) / 1KB)
 New-ItemProperty -Path $uninstallRegistry -Name 'DisplayName' -Value 'Ditto Flow' -PropertyType String -Force | Out-Null
-New-ItemProperty -Path $uninstallRegistry -Name 'DisplayVersion' -Value '2.4.1' -PropertyType String -Force | Out-Null
+New-ItemProperty -Path $uninstallRegistry -Name 'DisplayVersion' -Value '2.4.2' -PropertyType String -Force | Out-Null
 New-ItemProperty -Path $uninstallRegistry -Name 'Publisher' -Value 'Ditto Flow Local' -PropertyType String -Force | Out-Null
 New-ItemProperty -Path $uninstallRegistry -Name 'InstallLocation' -Value $installPath -PropertyType String -Force | Out-Null
 New-ItemProperty -Path $uninstallRegistry -Name 'DisplayIcon' -Value "$executablePath,0" -PropertyType String -Force | Out-Null

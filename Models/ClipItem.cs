@@ -127,6 +127,8 @@ public sealed record ClipPage(
     ClipCursor? NextCursor,
     int TotalCount);
 
+public readonly record struct ClipWriteResult(long Id, bool IsNew);
+
 public sealed record ClipboardFormatData(string Format, byte[] Data);
 
 public sealed record ClipboardSnapshot(

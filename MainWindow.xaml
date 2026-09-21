@@ -442,7 +442,7 @@
                                         </StackPanel>
                                         <ComboBox x:Name="HistoryLimitBox" Grid.Column="2" Style="{StaticResource SettingsComboBox}"
                                                   AutomationProperties.Name="历史上限" Loaded="HistoryLimit_Loaded" SelectionChanged="HistoryLimit_SelectionChanged">
-                                            <ComboBoxItem Content="500 条" Tag="500"/><ComboBoxItem Content="1000 条" Tag="1000"/>
+                                            <ComboBoxItem Content="100 条" Tag="100"/><ComboBoxItem Content="500 条" Tag="500"/><ComboBoxItem Content="1000 条" Tag="1000"/>
                                             <ComboBoxItem Content="2000 条" Tag="2000"/><ComboBoxItem Content="5000 条" Tag="5000"/>
                                         </ComboBox>
                                     </Grid>
