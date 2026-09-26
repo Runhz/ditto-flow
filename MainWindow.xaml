@@ -8,7 +8,7 @@
         ShowInTaskbar="False" ShowActivated="True" Topmost="False"
         FontFamily="Segoe UI Variable Text, Microsoft YaHei UI" FontSize="12"
         SnapsToDevicePixels="True" UseLayoutRounding="True"
-        TextOptions.TextFormattingMode="Display" TextOptions.TextRenderingMode="ClearType"
+        TextOptions.TextFormattingMode="Display" TextOptions.TextRenderingMode="Auto"
         RenderOptions.ClearTypeHint="Enabled" RenderOptions.BitmapScalingMode="HighQuality"
         Closing="Window_Closing" PreviewKeyDown="Window_PreviewKeyDown" Deactivated="Window_Deactivated">
 
@@ -18,65 +18,65 @@
     </WindowChrome.WindowChrome>
 
     <Window.Resources>
-        <!-- 极简主义现代纯白右键菜单 (与主界面风格完全统一) -->
+        <!-- 极简主义现代右键菜单 (与主界面风格完全统一，纯矢量图标) -->
         <ContextMenu x:Key="SharedClipContextMenu" Style="{StaticResource FluentContextMenu}">
             <MenuItem Header="原格式粘贴" InputGestureText="Enter" Click="PasteSelectedMenu_Click">
                 <MenuItem.Icon>
-                    <TextBlock Style="{StaticResource IconText}" Text="&#xE77F;" FontSize="13" Foreground="{DynamicResource AccentBrush}"/>
+                    <Path Data="{StaticResource IconPasteGeometry}" Width="13" Height="13" Stretch="Uniform" Fill="{DynamicResource AccentBrush}"/>
                 </MenuItem.Icon>
             </MenuItem>
             <MenuItem Header="纯文本粘贴" InputGestureText="Ctrl+Enter" Tag="Transform" Click="PastePlainTextMenu_Click">
                 <MenuItem.Icon>
-                    <TextBlock Style="{StaticResource IconText}" Text="&#xE8D2;" FontSize="13" Foreground="{StaticResource TextSecondaryBrush}"/>
+                    <Path Data="{StaticResource IconDocTextGeometry}" Width="13" Height="13" Stretch="Uniform" Fill="{DynamicResource TextSecondaryBrush}"/>
                 </MenuItem.Icon>
             </MenuItem>
             <MenuItem Header="以文件形式复制" InputGestureText="Ctrl+Shift+C" Click="CopyAsFileMenu_Click">
                 <MenuItem.Icon>
-                    <TextBlock Style="{StaticResource IconText}" Text="&#xE8A5;" FontSize="13" Foreground="{StaticResource TextSecondaryBrush}"/>
+                    <Path Data="{StaticResource IconFileGeometry}" Width="13" Height="13" Stretch="Uniform" Fill="{DynamicResource TextSecondaryBrush}"/>
                 </MenuItem.Icon>
             </MenuItem>
             <MenuItem Header="快速预览 / 智能分词" InputGestureText="Space" Click="PreviewSelectedMenu_Click">
                 <MenuItem.Icon>
-                    <TextBlock Style="{StaticResource IconText}" Text="&#xE890;" FontSize="13" Foreground="{StaticResource TextSecondaryBrush}"/>
+                    <Path Data="{StaticResource IconEyeGeometry}" Width="13" Height="13" Stretch="Uniform" Fill="{DynamicResource TextSecondaryBrush}"/>
                 </MenuItem.Icon>
             </MenuItem>
             <Separator Style="{StaticResource FluentMenuSeparator}"/>
             <MenuItem Header="设为常用 / 取消常用" InputGestureText="Ctrl+T" Click="PinSelectedMenu_Click">
                 <MenuItem.Icon>
-                    <TextBlock Style="{StaticResource IconText}" Text="&#xE718;" FontSize="13" Foreground="{StaticResource TextSecondaryBrush}"/>
+                    <Path Data="{StaticResource IconPinGeometry}" Width="13" Height="13" Stretch="Uniform" Fill="{DynamicResource TextSecondaryBrush}"/>
                 </MenuItem.Icon>
             </MenuItem>
             <MenuItem Header="合并选中项复制" InputGestureText="Ctrl+Shift+M" Click="MergeSelectedMenu_Click">
                 <MenuItem.Icon>
-                    <TextBlock Style="{StaticResource IconText}" Text="&#xE8C8;" FontSize="13" Foreground="{StaticResource TextSecondaryBrush}"/>
+                    <Path Data="{StaticResource IconMergeGeometry}" Width="13" Height="13" Stretch="Uniform" Fill="{DynamicResource TextSecondaryBrush}"/>
                 </MenuItem.Icon>
             </MenuItem>
             <Separator Style="{StaticResource FluentMenuSeparator}"/>
             <MenuItem Header="清理格式" InputGestureText="Ctrl+Shift+F" Tag="Transform" Click="CleanFormatButton_Click">
                 <MenuItem.Icon>
-                    <TextBlock Style="{StaticResource IconText}" Text="&#xE72B;" FontSize="13" Foreground="{StaticResource TextSecondaryBrush}"/>
+                    <Path Data="{StaticResource IconSparklesGeometry}" Width="13" Height="13" Stretch="Uniform" Fill="{DynamicResource TextSecondaryBrush}"/>
                 </MenuItem.Icon>
             </MenuItem>
             <MenuItem Header="切换大小写" InputGestureText="Ctrl+Shift+U" Tag="Transform" Click="ToggleCaseButton_Click">
                 <MenuItem.Icon>
-                    <TextBlock Style="{StaticResource IconText}" Text="&#xE8AC;" FontSize="13" Foreground="{StaticResource TextSecondaryBrush}"/>
+                    <Path Data="{StaticResource IconCaseGeometry}" Width="13" Height="13" Stretch="Uniform" Fill="{DynamicResource TextSecondaryBrush}"/>
                 </MenuItem.Icon>
             </MenuItem>
             <Separator Style="{StaticResource FluentMenuSeparator}"/>
             <MenuItem Header="收藏 / 取消收藏" InputGestureText="Ctrl+P" Click="FavoriteSelectedMenu_Click">
                 <MenuItem.Icon>
-                    <TextBlock Style="{StaticResource IconText}" Text="&#xE734;" FontSize="13" Foreground="#FFB900"/>
+                    <Path Data="{StaticResource IconStarGeometry}" Width="13" Height="13" Stretch="Uniform" Fill="#FFB900"/>
                 </MenuItem.Icon>
             </MenuItem>
-            <MenuItem Header="删除这条记录" InputGestureText="Delete" Foreground="{StaticResource DangerBrush}" Click="DeleteSelectedMenu_Click">
+            <MenuItem Header="删除这条记录" InputGestureText="Delete" Foreground="{DynamicResource DangerBrush}" Click="DeleteSelectedMenu_Click">
                 <MenuItem.Icon>
-                    <TextBlock Style="{StaticResource IconText}" Text="&#xE74D;" FontSize="13" Foreground="{StaticResource DangerBrush}"/>
+                    <Path Data="{StaticResource IconTrashGeometry}" Width="13" Height="13" Stretch="Uniform" Fill="{DynamicResource DangerBrush}"/>
                 </MenuItem.Icon>
             </MenuItem>
         </ContextMenu>
     </Window.Resources>
 
-    <!-- 主窗口极简外壳 (支持深浅色与时区自动夜间模式) -->
+    <!-- 主窗口外壳 (支持深浅色与时区自动夜间模式，无发白死角) -->
     <Border x:Name="RootGlass" Background="{DynamicResource WindowBrush}"
             BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="10" ClipToBounds="True"
             RenderTransformOrigin="0.5,0.5">
@@ -99,7 +99,7 @@
                 <RowDefinition Height="34"/>
             </Grid.RowDefinitions>
 
-            <!-- 1. 顶部全局搜索药丸栏 -->
+            <!-- 1. 顶部全局搜索栏 -->
             <Border Grid.Row="0" x:Name="SearchBarBorder" Height="36" BorderThickness="1" CornerRadius="8" Margin="0,0,0,8" VerticalAlignment="Top">
                 <Border.Style>
                     <Style TargetType="Border">
@@ -120,11 +120,11 @@
                         <ColumnDefinition Width="Auto"/>
                     </Grid.ColumnDefinitions>
                     
-                    <TextBlock Grid.Column="0" Style="{StaticResource IconText}" Text="&#xE721;" Foreground="{StaticResource TextSecondaryBrush}" FontSize="13"/>
+                    <Path Grid.Column="0" Data="{StaticResource IconSearchGeometry}" Width="13" Height="13" Stretch="Uniform" Fill="{DynamicResource TextSecondaryBrush}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
                     
                     <Grid Grid.Column="1" VerticalAlignment="Center">
-                        <TextBlock x:Name="SearchPlaceholder" Text="搜索剪贴板历史，或输入 > 查看命令" Foreground="{StaticResource TextPlaceholderBrush}" FontSize="12.5" VerticalAlignment="Center" IsHitTestVisible="False"/>
-                        <TextBox x:Name="SearchBox" Background="Transparent" BorderThickness="0" Foreground="{StaticResource TextPrimaryBrush}" FontSize="12.5"
+                        <TextBlock x:Name="SearchPlaceholder" Text="搜索剪贴板历史，或输入 > 查看命令" Foreground="{DynamicResource TextPlaceholderBrush}" FontSize="12.5" VerticalAlignment="Center" IsHitTestVisible="False"/>
+                        <TextBox x:Name="SearchBox" Background="Transparent" BorderThickness="0" Foreground="{DynamicResource TextPrimaryBrush}" FontSize="12.5"
                                  VerticalContentAlignment="Center" TextChanged="SearchBox_TextChanged"
                                  GotFocus="SearchBox_FocusChanged" LostFocus="SearchBox_FocusChanged"/>
                     </Grid>
@@ -133,17 +133,17 @@
                         <Button x:Name="ClearSearchButton" Style="{StaticResource GlassButton}" Width="24" Height="24" Padding="0"
                                 Visibility="Collapsed" ToolTip="清除搜索"
                                 AutomationProperties.Name="清除搜索" Click="ClearSearchButton_Click">
-                            <TextBlock Style="{StaticResource IconText}" Text="&#xE711;" Foreground="{StaticResource TextTertiaryBrush}" FontSize="9"/>
+                            <Path Data="{StaticResource IconCloseGeometry}" Width="9" Height="9" Stretch="Uniform" Fill="{DynamicResource TextTertiaryBrush}"/>
                         </Button>
-                        <Border Background="#F1F5F9" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" CornerRadius="6" Padding="6,2" Margin="4,0,2,0" ToolTip="输入 > 进入快捷命令模式">
-                            <TextBlock Text=">" Foreground="{StaticResource TextTertiaryBrush}" FontSize="10.5" FontWeight="SemiBold"/>
+                        <Border Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="6" Padding="6,2" Margin="4,0,2,0" ToolTip="输入 > 进入快捷命令模式">
+                            <Path Data="{StaticResource IconChevronRightGeometry}" Width="7" Height="7" Stretch="Uniform" Fill="{DynamicResource TextTertiaryBrush}"/>
                         </Border>
                     </StackPanel>
                 </Grid>
             </Border>
 
             <!-- 2. 分类标签分段控制器 (Segmented Filter Bar) -->
-            <Border Grid.Row="1" HorizontalAlignment="Left" Background="{StaticResource SurfaceBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" CornerRadius="8" Padding="2" VerticalAlignment="Center">
+            <Border Grid.Row="1" HorizontalAlignment="Left" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="8" Padding="2" VerticalAlignment="Center">
                 <StackPanel x:Name="FilterBar" Orientation="Horizontal">
                     <RadioButton x:Name="FilterAll" Style="{StaticResource FilterChip}" Content="全部" Tag="all" IsChecked="True" Checked="FilterChip_Checked"/>
                     <RadioButton Style="{StaticResource FilterChip}" Content="文本" Tag="text" Checked="FilterChip_Checked"/>
@@ -158,9 +158,9 @@
             <Grid Grid.Row="2" Margin="4,0,4,2">
                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                     <Ellipse Width="6" Height="6" Fill="{DynamicResource AccentBrush}" Margin="0,0,6,0"/>
-                    <TextBlock Text="{Binding SectionTitle}" Foreground="{StaticResource TextPrimaryBrush}" FontWeight="SemiBold" FontSize="11"/>
+                    <TextBlock Text="{Binding SectionTitle}" Foreground="{DynamicResource TextPrimaryBrush}" FontWeight="SemiBold" FontSize="11"/>
                 </StackPanel>
-                <TextBlock Text="{Binding ResultSummary}" Foreground="{StaticResource TextTertiaryBrush}" FontSize="10" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                <TextBlock Text="{Binding ResultSummary}" Foreground="{DynamicResource TextTertiaryBrush}" FontSize="10" HorizontalAlignment="Right" VerticalAlignment="Center"/>
             </Grid>
 
             <!-- 4. 历史记录列表主卡片与现代极简滚动条 (同时舒适容纳 8~9 项，高密度无噪点排版) -->
@@ -208,13 +208,16 @@
                                             Background="{DynamicResource AccentBrush}" HorizontalAlignment="Left" VerticalAlignment="Center"
                                             Visibility="Collapsed"/>
 
-                                    <!-- 类型图标或图片缩略图 + 1~9 快捷键角标 (9格按组分页) -->
+                                    <!-- 原生级矢量图形 / 图片缩略图 + 1~9 快捷键角标 -->
                                     <Grid Grid.Column="1" HorizontalAlignment="Left" VerticalAlignment="Center">
-                                        <Border Width="30" Height="30" CornerRadius="6" Background="{StaticResource SurfaceBrush}"
-                                                BorderBrush="{StaticResource BorderBrush}" BorderThickness="1">
+                                        <Border Width="30" Height="30" CornerRadius="6" Background="{DynamicResource SurfaceBrush}"
+                                                BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1">
                                             <Grid ClipToBounds="True">
-                                                <TextBlock Style="{StaticResource IconText}" Text="{Binding IconGlyph}" Foreground="{StaticResource TextSecondaryBrush}" FontSize="13"/>
-                                                <Image Source="{Binding Thumbnail}" Width="30" Height="30" Stretch="UniformToFill"/>
+                                                <Path Data="{Binding IconGeometry}" Fill="{DynamicResource TextSecondaryBrush}"
+                                                      Width="14" Height="14" Stretch="Uniform" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                      Visibility="{Binding IconVisibility}"/>
+                                                <Image Source="{Binding Thumbnail}" Width="30" Height="30" Stretch="UniformToFill"
+                                                       Visibility="{Binding ThumbnailVisibility}"/>
                                             </Grid>
                                         </Border>
                                         <Border Background="{DynamicResource AccentBrush}" CornerRadius="5" Width="14" Height="14"
@@ -234,19 +237,19 @@
                                             <RowDefinition Height="Auto"/>
                                         </Grid.RowDefinitions>
                                         <DockPanel Grid.Row="0">
-                                            <TextBlock DockPanel.Dock="Left" Text="📌 " FontSize="9.5" Margin="0,0,2,0" Visibility="{Binding PinVisibility}" VerticalAlignment="Center"/>
-                                            <TextBlock Text="{Binding DisplayText}" Foreground="{StaticResource TextPrimaryBrush}" FontSize="12" FontWeight="Normal" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"/>
+                                            <Path DockPanel.Dock="Left" Data="{StaticResource IconPinFilledGeometry}" Width="9" Height="9" Stretch="Uniform" Fill="{DynamicResource AccentBrush}" Margin="0,0,4,0" Visibility="{Binding PinVisibility}" VerticalAlignment="Center"/>
+                                            <TextBlock Text="{Binding DisplayText}" Foreground="{DynamicResource TextPrimaryBrush}" FontSize="12" FontWeight="Normal" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"/>
                                         </DockPanel>
-                                        <TextBlock Grid.Row="1" Text="{Binding DetailText}" Foreground="{StaticResource TextTertiaryBrush}" FontSize="9" Margin="0,1,0,0" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"/>
+                                        <TextBlock Grid.Row="1" Text="{Binding DetailText}" Foreground="{DynamicResource TextTertiaryBrush}" FontSize="9" Margin="0,1,0,0" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"/>
                                     </Grid>
 
                                     <!-- 来源应用与相对时间 -->
                                     <StackPanel Grid.Column="3" VerticalAlignment="Center" Margin="0,0,4,0">
-                                        <TextBlock Text="{Binding SourceApp}" Foreground="{StaticResource TextSecondaryBrush}" FontSize="10" TextTrimming="CharacterEllipsis"/>
-                                        <TextBlock Text="{Binding RelativeTime}" Foreground="{StaticResource TextTertiaryBrush}" FontSize="8.5" Margin="0,1,0,0"/>
+                                        <TextBlock Text="{Binding SourceApp}" Foreground="{DynamicResource TextSecondaryBrush}" FontSize="10" TextTrimming="CharacterEllipsis"/>
+                                        <TextBlock Text="{Binding RelativeTime}" Foreground="{DynamicResource TextTertiaryBrush}" FontSize="8.5" Margin="0,1,0,0"/>
                                     </StackPanel>
 
-                                    <!-- 选中时平滑滑入的操作浮层 (RowActions) -->
+                                    <!-- 选中时平滑滑入的操作浮层 (RowActions - 全部矢量高精图标) -->
                                     <StackPanel x:Name="RowActions" Grid.Column="4" Orientation="Horizontal" VerticalAlignment="Center" Visibility="Collapsed"
                                                 RenderTransformOrigin="1.0,0.5">
                                         <StackPanel.RenderTransform>
@@ -255,24 +258,24 @@
                                         <Button Style="{StaticResource RoundIconButton}" Width="26" Height="26" Margin="0,0,3,0"
                                                 ToolTip="快速预览与分词 · Space" AutomationProperties.Name="快速预览"
                                                 Click="PreviewClipButton_Click">
-                                            <TextBlock Style="{StaticResource IconText}" Text="&#xE890;" FontSize="11" Foreground="{StaticResource TextSecondaryBrush}"/>
+                                            <Path Data="{StaticResource IconEyeGeometry}" Width="12" Height="12" Stretch="Uniform" Fill="{DynamicResource TextSecondaryBrush}"/>
                                         </Button>
                                         <Button Style="{StaticResource RoundIconButton}" Width="26" Height="26" Margin="0,0,3,0"
                                                 ToolTip="{Binding PinTooltip}" AutomationProperties.Name="常用置顶"
                                                 Click="PinClipButton_Click">
-                                            <TextBlock Style="{StaticResource IconText}" Text="{Binding PinGlyph}" FontSize="11" Foreground="{Binding PinColor}"/>
+                                            <Path Data="{Binding PinGeometry}" Width="11" Height="11" Stretch="Uniform" Fill="{Binding PinColor}"/>
                                         </Button>
                                         <Button Style="{StaticResource RoundIconButton}" Width="26" Height="26" Margin="0,0,3,0"
                                                 ToolTip="纯文本粘贴 · Ctrl+Enter" AutomationProperties.Name="纯文本粘贴"
                                                 IsEnabled="{Binding IsTransformable}" Click="PastePlainTextButton_Click">
-                                            <TextBlock Style="{StaticResource IconText}" Text="&#xE8D2;" FontSize="11" Foreground="{StaticResource TextSecondaryBrush}"/>
+                                            <Path Data="{StaticResource IconDocTextGeometry}" Width="11" Height="11" Stretch="Uniform" Fill="{DynamicResource TextSecondaryBrush}"/>
                                         </Button>
                                         <Button Style="{StaticResource PrimaryButton}" Height="26" Padding="9,0" Margin="0,0,3,0" AutomationProperties.Name="粘贴" Click="PasteButton_Click">
                                             <TextBlock Text="粘贴" FontSize="10.5"/>
                                         </Button>
                                         <Button Style="{StaticResource GlassButton}" Width="24" Height="26" Padding="0" ToolTip="更多操作"
                                                 AutomationProperties.Name="更多操作" Click="MoreButton_Click">
-                                            <TextBlock Style="{StaticResource IconText}" Text="&#xE712;" FontSize="11" Foreground="{StaticResource TextSecondaryBrush}"/>
+                                            <Path Data="{StaticResource IconDotsGeometry}" Width="12" Height="12" Stretch="Uniform" Fill="{DynamicResource TextSecondaryBrush}"/>
                                         </Button>
                                     </StackPanel>
                                 </Grid>
@@ -321,9 +324,9 @@
                                             <ColumnDefinition Width="*"/>
                                             <ColumnDefinition Width="Auto"/>
                                         </Grid.ColumnDefinitions>
-                                        <TextBlock Grid.Column="0" Style="{StaticResource IconText}" Text="{Binding Icon}" Foreground="{StaticResource TextSecondaryBrush}" FontSize="12"/>
-                                        <TextBlock Grid.Column="1" Text="{Binding Title}" Foreground="{StaticResource TextPrimaryBrush}" FontWeight="Medium" FontSize="11.5" VerticalAlignment="Center"/>
-                                        <TextBlock Grid.Column="2" Text="{Binding Subtitle}" Foreground="{StaticResource TextTertiaryBrush}" FontSize="9.5" VerticalAlignment="Center"/>
+                                        <TextBlock Grid.Column="0" Style="{StaticResource IconText}" Text="{Binding Icon}" Foreground="{DynamicResource TextSecondaryBrush}" FontSize="12"/>
+                                        <TextBlock Grid.Column="1" Text="{Binding Title}" Foreground="{DynamicResource TextPrimaryBrush}" FontWeight="Medium" FontSize="11.5" VerticalAlignment="Center"/>
+                                        <TextBlock Grid.Column="2" Text="{Binding Subtitle}" Foreground="{DynamicResource TextTertiaryBrush}" FontSize="9.5" VerticalAlignment="Center"/>
                                     </Grid>
                                 </DataTemplate>
                             </ListBox.ItemTemplate>
@@ -332,11 +335,11 @@
 
                     <!-- 空状态提示 (Empty State) -->
                     <StackPanel x:Name="EmptyState" Visibility="Collapsed" HorizontalAlignment="Center" VerticalAlignment="Center">
-                        <Border Width="48" Height="48" CornerRadius="24" Background="{StaticResource SurfaceBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" HorizontalAlignment="Center">
-                            <TextBlock Style="{StaticResource IconText}" Text="&#xE721;" Foreground="{StaticResource TextTertiaryBrush}" FontSize="18"/>
+                        <Border Width="48" Height="48" CornerRadius="24" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" HorizontalAlignment="Center">
+                            <Path Data="{StaticResource IconSearchGeometry}" Width="18" Height="18" Stretch="Uniform" Fill="{DynamicResource TextTertiaryBrush}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
                         </Border>
-                        <TextBlock Text="没有找到匹配的内容" Foreground="{StaticResource TextPrimaryBrush}" FontWeight="SemiBold" FontSize="12.5" HorizontalAlignment="Center" Margin="0,10,0,0"/>
-                        <TextBlock Text="可以换个搜索关键词，或切换上方分类筛选标签" Foreground="{StaticResource TextTertiaryBrush}" FontSize="10" HorizontalAlignment="Center" Margin="0,4,0,0"/>
+                        <TextBlock Text="没有找到匹配的内容" Foreground="{DynamicResource TextPrimaryBrush}" FontWeight="SemiBold" FontSize="12.5" HorizontalAlignment="Center" Margin="0,10,0,0"/>
+                        <TextBlock Text="可以换个搜索关键词，或切换上方分类筛选标签" Foreground="{DynamicResource TextTertiaryBrush}" FontSize="10" HorizontalAlignment="Center" Margin="0,4,0,0"/>
                     </StackPanel>
                 </Grid>
             </Border>
@@ -347,38 +350,38 @@
                 <Button Style="{StaticResource GlassButton}" Padding="6,3" HorizontalAlignment="Left" ToolTip="点击切换暂停或恢复剪贴板记录" Click="RecordingButton_Click">
                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                         <Ellipse Width="7" Height="7" Fill="{Binding RecordingColor}" Margin="0,0,6,0"/>
-                        <TextBlock Text="{Binding RecordingText}" Foreground="{StaticResource TextSecondaryBrush}" FontSize="10.5"/>
+                        <TextBlock Text="{Binding RecordingText}" Foreground="{DynamicResource TextSecondaryBrush}" FontSize="10.5"/>
                     </StackPanel>
                 </Button>
 
-                <!-- 快捷键指南 -->
+                <!-- 快捷键指南 (全套自适应动态表面，告别夜间白斑) -->
                 <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center">
-                    <Border Background="{StaticResource SurfaceBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" CornerRadius="5" Padding="5,2" Margin="0,0,5,0">
+                    <Border Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="5" Padding="5,2" Margin="0,0,5,0">
                         <TextBlock Text="1~9 秒粘" Foreground="{DynamicResource AccentBrush}" FontSize="9.5" FontWeight="SemiBold"/>
                     </Border>
-                    <Border Background="{StaticResource SurfaceBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" CornerRadius="5" Padding="5,2" Margin="0,0,5,0">
-                        <TextBlock Text="Space 预览" Foreground="{StaticResource TextSecondaryBrush}" FontSize="9.5"/>
+                    <Border Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="5" Padding="5,2" Margin="0,0,5,0">
+                        <TextBlock Text="Space 预览" Foreground="{DynamicResource TextSecondaryBrush}" FontSize="9.5"/>
                     </Border>
-                    <Border Background="{StaticResource SurfaceBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" CornerRadius="5" Padding="5,2" Margin="0,0,5,0">
-                        <TextBlock Text="↵ 粘贴" Foreground="{StaticResource TextTertiaryBrush}" FontSize="9.5"/>
+                    <Border Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="5" Padding="5,2" Margin="0,0,5,0">
+                        <TextBlock Text="↵ 粘贴" Foreground="{DynamicResource TextTertiaryBrush}" FontSize="9.5"/>
                     </Border>
-                    <Border Background="{StaticResource SurfaceBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" CornerRadius="5" Padding="5,2" Margin="0,0,5,0">
-                        <TextBlock Text="Ctrl+↵ 纯文" Foreground="{StaticResource TextTertiaryBrush}" FontSize="9.5"/>
+                    <Border Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="5" Padding="5,2" Margin="0,0,5,0">
+                        <TextBlock Text="Ctrl+↵ 纯文" Foreground="{DynamicResource TextTertiaryBrush}" FontSize="9.5"/>
                     </Border>
-                    <Border Background="{StaticResource SurfaceBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" CornerRadius="5" Padding="5,2">
-                        <TextBlock Text="Ctrl+P 收藏" Foreground="{StaticResource TextTertiaryBrush}" FontSize="9.5"/>
+                    <Border Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="5" Padding="5,2">
+                        <TextBlock Text="Ctrl+P 收藏" Foreground="{DynamicResource TextTertiaryBrush}" FontSize="9.5"/>
                     </Border>
                 </StackPanel>
 
-                <!-- 右侧操作栏：主题切换与设置按钮 -->
+                <!-- 右侧操作栏：主题切换与设置按钮 (纯矢量 SVG 图标) -->
                 <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
                     <Button x:Name="ThemeToggleButton" Style="{StaticResource RoundIconButton}" Width="28" Height="28" Margin="0,0,5,0"
                             ToolTip="{Binding ThemeTooltip}" AutomationProperties.Name="切换主题模式" Click="ThemeToggleButton_Click">
-                        <TextBlock Style="{StaticResource IconText}" Text="{Binding ThemeIconGlyph}" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}"/>
+                        <Path Data="{Binding ThemeGeometry}" Width="13" Height="13" Stretch="Uniform" Fill="{DynamicResource TextSecondaryBrush}"/>
                     </Button>
                     <Button Style="{StaticResource RoundIconButton}" Width="28" Height="28" ToolTip="打开设置"
                             AutomationProperties.Name="设置" Click="SettingsButton_Click">
-                        <TextBlock Style="{StaticResource IconText}" Text="&#xE713;" FontSize="13" Foreground="{DynamicResource TextSecondaryBrush}"/>
+                        <Path Data="{StaticResource IconGearGeometry}" Width="13" Height="13" Stretch="Uniform" Fill="{DynamicResource TextSecondaryBrush}"/>
                     </Button>
                 </StackPanel>
             </Grid>
@@ -410,18 +413,18 @@
                         <!-- 设置顶部标题栏 -->
                         <Grid Grid.Row="0">
                             <StackPanel VerticalAlignment="Top">
-                                <TextBlock Text="设置" Foreground="{StaticResource TextPrimaryBrush}" FontSize="16" FontWeight="SemiBold"/>
-                                <TextBlock Text="{Binding AppVersionText}" Foreground="{StaticResource TextTertiaryBrush}" FontSize="9.5" Margin="0,1,0,0"/>
+                                <TextBlock Text="设置" Foreground="{DynamicResource TextPrimaryBrush}" FontSize="16" FontWeight="SemiBold"/>
+                                <TextBlock Text="{Binding AppVersionText}" Foreground="{DynamicResource TextTertiaryBrush}" FontSize="9.5" Margin="0,1,0,0"/>
                             </StackPanel>
                             <Button Style="{StaticResource RoundIconButton}" Width="26" Height="26"
                                     HorizontalAlignment="Right" VerticalAlignment="Top"
                                     AutomationProperties.Name="关闭设置" Click="CloseSettingsButton_Click">
-                                <TextBlock Style="{StaticResource IconText}" Text="&#xE711;" FontSize="9" Foreground="{StaticResource TextSecondaryBrush}"/>
+                                <Path Data="{StaticResource IconCloseGeometry}" Width="9" Height="9" Stretch="Uniform" Fill="{DynamicResource TextSecondaryBrush}"/>
                             </Button>
                         </Grid>
 
                         <!-- 设置标签导航 (常规 / 自定义) -->
-                        <Border Grid.Row="1" HorizontalAlignment="Left" Background="{StaticResource SurfaceBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" CornerRadius="8" Padding="2">
+                        <Border Grid.Row="1" HorizontalAlignment="Left" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="8" Padding="2">
                             <StackPanel Orientation="Horizontal">
                                 <RadioButton x:Name="GeneralSettingsTab" Style="{StaticResource FilterChip}" Content="常规设置" Tag="general"
                                              Width="76" Padding="8,3" IsChecked="True" Checked="SettingsTab_Checked"/>
@@ -443,7 +446,7 @@
                             </Grid.RowDefinitions>
 
                             <!-- 分组卡片 1：系统集成 -->
-                            <Border Background="{StaticResource SurfaceBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" CornerRadius="10">
+                            <Border Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="10">
                                 <Grid>
                                     <Grid.RowDefinitions>
                                         <RowDefinition Height="48"/>
@@ -455,19 +458,19 @@
                                             <ColumnDefinition Width="*"/>
                                             <ColumnDefinition Width="Auto"/>
                                         </Grid.ColumnDefinitions>
-                                        <Border Grid.Column="0" Width="26" Height="26" CornerRadius="6" Background="#FFFFFF" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" HorizontalAlignment="Left" VerticalAlignment="Center">
-                                            <TextBlock Style="{StaticResource IconText}" Text="&#xE765;" Foreground="{StaticResource TextSecondaryBrush}" FontSize="11"/>
+                                        <Border Grid.Column="0" Width="26" Height="26" CornerRadius="6" Background="{DynamicResource SurfaceRaisedBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" HorizontalAlignment="Left" VerticalAlignment="Center">
+                                            <Path Data="{StaticResource IconGearGeometry}" Width="12" Height="12" Stretch="Uniform" Fill="{DynamicResource TextSecondaryBrush}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
                                         </Border>
                                         <StackPanel Grid.Column="1" VerticalAlignment="Center">
-                                            <TextBlock Text="唤出快捷键" Foreground="{StaticResource TextPrimaryBrush}" FontWeight="Medium" FontSize="11"/>
-                                            <TextBlock Text="{Binding HotkeyStatusText}" Foreground="{StaticResource TextTertiaryBrush}" FontSize="9" Margin="0,1,0,0" TextTrimming="CharacterEllipsis"/>
+                                            <TextBlock Text="唤出快捷键" Foreground="{DynamicResource TextPrimaryBrush}" FontWeight="Medium" FontSize="11"/>
+                                            <TextBlock Text="{Binding HotkeyStatusText}" Foreground="{DynamicResource TextTertiaryBrush}" FontSize="9" Margin="0,1,0,0" TextTrimming="CharacterEllipsis"/>
                                         </StackPanel>
-                                        <Border Grid.Column="2" VerticalAlignment="Center" Background="#FFFFFF" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" CornerRadius="6" Padding="8,3">
-                                            <TextBlock Text="{Binding HotkeyLabel}" Foreground="{StaticResource TextSecondaryBrush}" FontWeight="SemiBold" FontSize="9.5"/>
+                                        <Border Grid.Column="2" VerticalAlignment="Center" Background="{DynamicResource SurfaceRaisedBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="6" Padding="8,3">
+                                            <TextBlock Text="{Binding HotkeyLabel}" Foreground="{DynamicResource TextSecondaryBrush}" FontWeight="SemiBold" FontSize="9.5"/>
                                         </Border>
                                     </Grid>
 
-                                    <Border Grid.Row="1" Height="1" Background="{StaticResource BorderBrush}" Margin="48,0,12,0" VerticalAlignment="Top"/>
+                                    <Border Grid.Row="1" Height="1" Background="{DynamicResource BorderBrush}" Margin="48,0,12,0" VerticalAlignment="Top"/>
 
                                     <Grid Grid.Row="1" Margin="12,0">
                                         <Grid.ColumnDefinitions>
@@ -475,12 +478,12 @@
                                             <ColumnDefinition Width="*"/>
                                             <ColumnDefinition Width="Auto"/>
                                         </Grid.ColumnDefinitions>
-                                        <Border Grid.Column="0" Width="26" Height="26" CornerRadius="6" Background="#FFFFFF" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" HorizontalAlignment="Left" VerticalAlignment="Center">
-                                            <TextBlock Style="{StaticResource IconText}" Text="&#xE7E8;" Foreground="{StaticResource TextSecondaryBrush}" FontSize="11"/>
+                                        <Border Grid.Column="0" Width="26" Height="26" CornerRadius="6" Background="{DynamicResource SurfaceRaisedBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" HorizontalAlignment="Left" VerticalAlignment="Center">
+                                            <Path Data="{StaticResource IconDocTextGeometry}" Width="12" Height="12" Stretch="Uniform" Fill="{DynamicResource TextSecondaryBrush}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
                                         </Border>
                                         <StackPanel Grid.Column="1" VerticalAlignment="Center">
-                                            <TextBlock Text="开机启动" Foreground="{StaticResource TextPrimaryBrush}" FontWeight="Medium" FontSize="11"/>
-                                            <TextBlock Text="开机后在系统托盘静默运行并记录" Foreground="{StaticResource TextTertiaryBrush}" FontSize="9" Margin="0,1,0,0"/>
+                                            <TextBlock Text="开机启动" Foreground="{DynamicResource TextPrimaryBrush}" FontWeight="Medium" FontSize="11"/>
+                                            <TextBlock Text="开机后在系统托盘静默运行并记录" Foreground="{DynamicResource TextTertiaryBrush}" FontSize="9" Margin="0,1,0,0"/>
                                         </StackPanel>
                                         <ToggleButton Grid.Column="2" Style="{StaticResource GlassToggle}" IsChecked="{Binding StartWithWindows}"
                                                       AutomationProperties.Name="开机启动并在托盘记录" HorizontalAlignment="Right" VerticalAlignment="Center"/>
@@ -489,7 +492,7 @@
                             </Border>
 
                             <!-- 分组卡片 2：数据与存储 -->
-                            <Border Grid.Row="2" Background="{StaticResource SurfaceBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" CornerRadius="10">
+                            <Border Grid.Row="2" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="10">
                                 <Grid>
                                     <Grid.RowDefinitions>
                                         <RowDefinition Height="48"/>
@@ -501,12 +504,12 @@
                                             <ColumnDefinition Width="*"/>
                                             <ColumnDefinition Width="110"/>
                                         </Grid.ColumnDefinitions>
-                                        <Border Grid.Column="0" Width="26" Height="26" CornerRadius="6" Background="#FFFFFF" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" HorizontalAlignment="Left" VerticalAlignment="Center">
-                                            <TextBlock Style="{StaticResource IconText}" Text="&#xE823;" Foreground="{StaticResource TextSecondaryBrush}" FontSize="11"/>
+                                        <Border Grid.Column="0" Width="26" Height="26" CornerRadius="6" Background="{DynamicResource SurfaceRaisedBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" HorizontalAlignment="Left" VerticalAlignment="Center">
+                                            <Path Data="{StaticResource IconFileGeometry}" Width="12" Height="12" Stretch="Uniform" Fill="{DynamicResource TextSecondaryBrush}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
                                         </Border>
                                         <StackPanel Grid.Column="1" VerticalAlignment="Center">
-                                            <TextBlock Text="历史记录上限" Foreground="{StaticResource TextPrimaryBrush}" FontWeight="Medium" FontSize="11"/>
-                                            <TextBlock Text="常用和收藏永久保留，不会被清理" Foreground="{StaticResource TextTertiaryBrush}" FontSize="9" Margin="0,1,0,0"/>
+                                            <TextBlock Text="历史记录上限" Foreground="{DynamicResource TextPrimaryBrush}" FontWeight="Medium" FontSize="11"/>
+                                            <TextBlock Text="常用和收藏永久保留，不会被清理" Foreground="{DynamicResource TextTertiaryBrush}" FontSize="9" Margin="0,1,0,0"/>
                                         </StackPanel>
                                         <ComboBox x:Name="HistoryLimitBox" Grid.Column="2" Style="{StaticResource SettingsComboBox}"
                                                   AutomationProperties.Name="历史上限" Loaded="HistoryLimit_Loaded" SelectionChanged="HistoryLimit_SelectionChanged">
@@ -518,19 +521,19 @@
                                         </ComboBox>
                                     </Grid>
 
-                                    <Border Grid.Row="1" Height="1" Background="{StaticResource BorderBrush}" Margin="48,0,12,0" VerticalAlignment="Top"/>
+                                    <Border Grid.Row="1" Height="1" Background="{DynamicResource BorderBrush}" Margin="48,0,12,0" VerticalAlignment="Top"/>
 
                                     <Grid Grid.Row="1" Margin="12,0">
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="36"/>
                                             <ColumnDefinition Width="*"/>
                                         </Grid.ColumnDefinitions>
-                                        <Border Grid.Column="0" Width="26" Height="26" CornerRadius="6" Background="#FFFFFF" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" HorizontalAlignment="Left" VerticalAlignment="Center">
-                                            <TextBlock Style="{StaticResource IconText}" Text="&#xE8F1;" Foreground="{StaticResource TextSecondaryBrush}" FontSize="11"/>
+                                        <Border Grid.Column="0" Width="26" Height="26" CornerRadius="6" Background="{DynamicResource SurfaceRaisedBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" HorizontalAlignment="Left" VerticalAlignment="Center">
+                                            <Path Data="{StaticResource IconPasteGeometry}" Width="12" Height="12" Stretch="Uniform" Fill="{DynamicResource TextSecondaryBrush}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
                                         </Border>
                                         <StackPanel Grid.Column="1" VerticalAlignment="Center">
-                                            <TextBlock Text="本地离线数据库" Foreground="{StaticResource TextPrimaryBrush}" FontWeight="Medium" FontSize="10.5"/>
-                                            <TextBlock Text="{Binding DatabasePath}" Foreground="{StaticResource TextTertiaryBrush}" FontSize="8.5" TextTrimming="CharacterEllipsis" Margin="0,1,0,0"/>
+                                            <TextBlock Text="本地离线数据库" Foreground="{DynamicResource TextPrimaryBrush}" FontWeight="Medium" FontSize="10.5"/>
+                                            <TextBlock Text="{Binding DatabasePath}" Foreground="{DynamicResource TextTertiaryBrush}" FontSize="8.5" TextTrimming="CharacterEllipsis" Margin="0,1,0,0"/>
                                         </StackPanel>
                                     </Grid>
                                 </Grid>
@@ -549,7 +552,7 @@
                             </Grid.RowDefinitions>
 
                             <!-- 分组卡片 1：视觉与外观 -->
-                            <Border Background="{StaticResource SurfaceBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" CornerRadius="10">
+                            <Border Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="10">
                                 <Grid>
                                     <Grid.RowDefinitions>
                                         <RowDefinition Height="42"/>
@@ -562,10 +565,10 @@
                                             <ColumnDefinition Width="*"/>
                                             <ColumnDefinition Width="120"/>
                                         </Grid.ColumnDefinitions>
-                                        <Border Grid.Column="0" Width="26" Height="26" CornerRadius="6" Background="#FFFFFF" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" HorizontalAlignment="Left" VerticalAlignment="Center">
-                                            <TextBlock Style="{StaticResource IconText}" Text="&#xE790;" Foreground="{StaticResource TextSecondaryBrush}" FontSize="11"/>
+                                        <Border Grid.Column="0" Width="26" Height="26" CornerRadius="6" Background="{DynamicResource SurfaceRaisedBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" HorizontalAlignment="Left" VerticalAlignment="Center">
+                                            <Path Data="{StaticResource IconColorGeometry}" Width="12" Height="12" Stretch="Uniform" Fill="{DynamicResource TextSecondaryBrush}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
                                         </Border>
-                                        <TextBlock Grid.Column="1" Text="主题色彩" Foreground="{StaticResource TextPrimaryBrush}" FontWeight="Medium" FontSize="10.5" VerticalAlignment="Center"/>
+                                        <TextBlock Grid.Column="1" Text="主题色彩" Foreground="{DynamicResource TextPrimaryBrush}" FontWeight="Medium" FontSize="10.5" VerticalAlignment="Center"/>
                                         <ComboBox x:Name="AccentThemeBox" Grid.Column="2" Style="{StaticResource SettingsComboBox}" Height="28"
                                                   AutomationProperties.Name="主题色" SelectionChanged="AccentTheme_SelectionChanged">
                                             <ComboBoxItem Content="海蓝" Tag="blue"/>
@@ -575,7 +578,7 @@
                                         </ComboBox>
                                     </Grid>
 
-                                    <Border Grid.Row="1" Height="1" Background="{StaticResource BorderBrush}" Margin="48,0,12,0" VerticalAlignment="Top"/>
+                                    <Border Grid.Row="1" Height="1" Background="{DynamicResource BorderBrush}" Margin="48,0,12,0" VerticalAlignment="Top"/>
 
                                     <Grid Grid.Row="1" Margin="12,0">
                                         <Grid.ColumnDefinitions>
@@ -583,8 +586,8 @@
                                             <ColumnDefinition Width="*"/>
                                             <ColumnDefinition Width="150"/>
                                         </Grid.ColumnDefinitions>
-                                        <Border Grid.Column="0" Width="26" Height="26" CornerRadius="6" Background="{DynamicResource CardBackgroundBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" HorizontalAlignment="Left" VerticalAlignment="Center">
-                                            <TextBlock Style="{StaticResource IconText}" Text="&#xE708;" Foreground="{DynamicResource TextSecondaryBrush}" FontSize="11"/>
+                                        <Border Grid.Column="0" Width="26" Height="26" CornerRadius="6" Background="{DynamicResource SurfaceRaisedBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" HorizontalAlignment="Left" VerticalAlignment="Center">
+                                            <Path Data="{StaticResource IconMoonGeometry}" Width="12" Height="12" Stretch="Uniform" Fill="{DynamicResource TextSecondaryBrush}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
                                         </Border>
                                         <TextBlock Grid.Column="1" Text="夜间深色模式" Foreground="{DynamicResource TextPrimaryBrush}" FontWeight="Medium" FontSize="10.5" VerticalAlignment="Center"/>
                                         <ComboBox x:Name="ThemeModeBox" Grid.Column="2" Style="{StaticResource SettingsComboBox}" Height="28"
@@ -595,7 +598,7 @@
                                         </ComboBox>
                                     </Grid>
 
-                                    <Border Grid.Row="2" Height="1" Background="{StaticResource BorderBrush}" Margin="48,0,12,0" VerticalAlignment="Top"/>
+                                    <Border Grid.Row="2" Height="1" Background="{DynamicResource BorderBrush}" Margin="48,0,12,0" VerticalAlignment="Top"/>
 
                                     <Grid Grid.Row="2" Margin="12,0">
                                         <Grid.ColumnDefinitions>
@@ -603,10 +606,10 @@
                                             <ColumnDefinition Width="*"/>
                                             <ColumnDefinition Width="120"/>
                                         </Grid.ColumnDefinitions>
-                                        <Border Grid.Column="0" Width="26" Height="26" CornerRadius="6" Background="#FFFFFF" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" HorizontalAlignment="Left" VerticalAlignment="Center">
-                                            <TextBlock Style="{StaticResource IconText}" Text="&#xE8FD;" Foreground="{StaticResource TextSecondaryBrush}" FontSize="11"/>
+                                        <Border Grid.Column="0" Width="26" Height="26" CornerRadius="6" Background="{DynamicResource SurfaceRaisedBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" HorizontalAlignment="Left" VerticalAlignment="Center">
+                                            <Path Data="{StaticResource IconDocTextGeometry}" Width="12" Height="12" Stretch="Uniform" Fill="{DynamicResource TextSecondaryBrush}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
                                         </Border>
-                                        <TextBlock Grid.Column="1" Text="列表间距密度" Foreground="{StaticResource TextPrimaryBrush}" FontWeight="Medium" FontSize="10.5" VerticalAlignment="Center"/>
+                                        <TextBlock Grid.Column="1" Text="列表间距密度" Foreground="{DynamicResource TextPrimaryBrush}" FontWeight="Medium" FontSize="10.5" VerticalAlignment="Center"/>
                                         <ComboBox x:Name="ListDensityBox" Grid.Column="2" Style="{StaticResource SettingsComboBox}" Height="28"
                                                   AutomationProperties.Name="列表密度" SelectionChanged="ListDensity_SelectionChanged">
                                             <ComboBoxItem Content="紧凑 (推荐)" Tag="compact"/>
@@ -618,7 +621,7 @@
                             </Border>
 
                             <!-- 分组卡片 2：快捷键与隐私排除 -->
-                            <Border Grid.Row="2" Background="{StaticResource SurfaceBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" CornerRadius="10">
+                            <Border Grid.Row="2" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="10">
                                 <Grid>
                                     <Grid.RowDefinitions>
                                         <RowDefinition Height="48"/>
@@ -630,10 +633,10 @@
                                             <ColumnDefinition Width="*"/>
                                             <ColumnDefinition Width="150"/>
                                         </Grid.ColumnDefinitions>
-                                        <Border Grid.Column="0" Width="26" Height="26" CornerRadius="6" Background="#FFFFFF" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" HorizontalAlignment="Left" VerticalAlignment="Center">
-                                            <TextBlock Style="{StaticResource IconText}" Text="&#xE765;" Foreground="{StaticResource TextSecondaryBrush}" FontSize="11"/>
+                                        <Border Grid.Column="0" Width="26" Height="26" CornerRadius="6" Background="{DynamicResource SurfaceRaisedBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" HorizontalAlignment="Left" VerticalAlignment="Center">
+                                            <Path Data="{StaticResource IconGearGeometry}" Width="12" Height="12" Stretch="Uniform" Fill="{DynamicResource TextSecondaryBrush}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
                                         </Border>
-                                        <TextBlock Grid.Column="1" Text="全局呼出快捷键" Foreground="{StaticResource TextPrimaryBrush}" FontWeight="Medium" FontSize="10.5" VerticalAlignment="Center"/>
+                                        <TextBlock Grid.Column="1" Text="全局呼出快捷键" Foreground="{DynamicResource TextPrimaryBrush}" FontWeight="Medium" FontSize="10.5" VerticalAlignment="Center"/>
                                         <ComboBox x:Name="HotkeyBox" Grid.Column="2" Style="{StaticResource SettingsComboBox}" Height="28"
                                                   AutomationProperties.Name="唤出快捷键" SelectionChanged="Hotkey_SelectionChanged">
                                             <ComboBoxItem Content="Ctrl + B" Tag="ctrl_b"/>
@@ -643,7 +646,7 @@
                                         </ComboBox>
                                     </Grid>
 
-                                    <Border Grid.Row="1" Height="1" Background="{StaticResource BorderBrush}" Margin="48,0,12,0" VerticalAlignment="Top"/>
+                                    <Border Grid.Row="1" Height="1" Background="{DynamicResource BorderBrush}" Margin="48,0,12,0" VerticalAlignment="Top"/>
 
                                     <Grid Grid.Row="1" Margin="12,0">
                                         <Grid.ColumnDefinitions>
@@ -651,19 +654,19 @@
                                             <ColumnDefinition Width="*"/>
                                             <ColumnDefinition Width="180"/>
                                         </Grid.ColumnDefinitions>
-                                        <Border Grid.Column="0" Width="26" Height="26" CornerRadius="6" Background="#FFFFFF" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" HorizontalAlignment="Left" VerticalAlignment="Center">
-                                            <TextBlock Style="{StaticResource IconText}" Text="&#xE72E;" Foreground="{StaticResource TextSecondaryBrush}" FontSize="11"/>
+                                        <Border Grid.Column="0" Width="26" Height="26" CornerRadius="6" Background="{DynamicResource SurfaceRaisedBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" HorizontalAlignment="Left" VerticalAlignment="Center">
+                                            <Path Data="{StaticResource IconCloseGeometry}" Width="10" Height="10" Stretch="Uniform" Fill="{DynamicResource TextSecondaryBrush}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
                                         </Border>
                                         <StackPanel Grid.Column="1" VerticalAlignment="Center">
-                                            <TextBlock Text="隐私保护排除" Foreground="{StaticResource TextPrimaryBrush}" FontWeight="Medium" FontSize="10.5"/>
-                                            <TextBlock Text="逗号分隔不记录的进程名" Foreground="{StaticResource TextTertiaryBrush}" FontSize="8.5" Margin="0,1,0,0"/>
+                                            <TextBlock Text="隐私保护排除" Foreground="{DynamicResource TextPrimaryBrush}" FontWeight="Medium" FontSize="10.5"/>
+                                            <TextBlock Text="逗号分隔不记录的进程名" Foreground="{DynamicResource TextTertiaryBrush}" FontSize="8.5" Margin="0,1,0,0"/>
                                         </StackPanel>
-                                        <Border Grid.Column="2" Height="28" Background="#FFFFFF" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" CornerRadius="6">
+                                        <Border Grid.Column="2" Height="28" Background="{DynamicResource SurfaceRaisedBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="6">
                                             <Grid>
-                                                <TextBlock x:Name="ExcludedAppsPlaceholder" Text="例如: KeePass, WeChat" Foreground="{StaticResource TextPlaceholderBrush}"
+                                                <TextBlock x:Name="ExcludedAppsPlaceholder" Text="例如: KeePass, WeChat" Foreground="{DynamicResource TextPlaceholderBrush}"
                                                            FontSize="9" Margin="8,0" VerticalAlignment="Center" IsHitTestVisible="False"/>
                                                 <TextBox x:Name="ExcludedAppsBox" Background="Transparent" BorderThickness="0" Padding="8,0"
-                                                         Foreground="{StaticResource TextPrimaryBrush}" FontSize="9.5" VerticalContentAlignment="Center"
+                                                         Foreground="{DynamicResource TextPrimaryBrush}" FontSize="9.5" VerticalContentAlignment="Center"
                                                          ToolTip="例如：1Password, KeePass, WeChat" AutomationProperties.Name="不记录剪贴板的应用"
                                                          TextChanged="ExcludedApps_TextChanged" LostFocus="ExcludedApps_LostFocus"/>
                                             </Grid>
@@ -674,23 +677,23 @@
                         </Grid>
 
                         <!-- 设置底部操作栏 (常规模式) -->
-                        <Border x:Name="GeneralSettingsActions" Grid.Row="5" Background="{StaticResource SurfaceBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" CornerRadius="8" Padding="4">
+                        <Border x:Name="GeneralSettingsActions" Grid.Row="5" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="8" Padding="4">
                             <Grid>
                                 <Button Style="{StaticResource SecondaryButton}" HorizontalAlignment="Left" Padding="10,4"
                                         Content="刷新历史" Click="RefreshHistoryButton_Click"/>
                                 <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-                                    <Button Style="{StaticResource GlassButton}" Foreground="{StaticResource DangerBrush}" Padding="8,4" Margin="0,0,4,0"
+                                    <Button Style="{StaticResource GlassButton}" Foreground="{DynamicResource DangerBrush}" Padding="8,4" Margin="0,0,4,0"
                                             Content="清空非收藏" Click="ClearHistoryButton_Click"/>
-                                    <Button Style="{StaticResource GlassButton}" Foreground="{StaticResource TextSecondaryBrush}" Padding="8,4"
+                                    <Button Style="{StaticResource GlassButton}" Foreground="{DynamicResource TextSecondaryBrush}" Padding="8,4"
                                             Content="退出应用" Click="ExitButton_Click"/>
                                 </StackPanel>
                             </Grid>
                         </Border>
 
                         <!-- 设置底部操作栏 (自定义模式) -->
-                        <Border x:Name="CustomSettingsActions" Grid.Row="5" Visibility="Collapsed" Background="{StaticResource SurfaceBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" CornerRadius="8" Padding="4">
+                        <Border x:Name="CustomSettingsActions" Grid.Row="5" Visibility="Collapsed" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="8" Padding="4">
                             <Grid>
-                                <Button Style="{StaticResource GlassButton}" Foreground="{StaticResource TextSecondaryBrush}" HorizontalAlignment="Left" Padding="10,4"
+                                <Button Style="{StaticResource GlassButton}" Foreground="{DynamicResource TextSecondaryBrush}" HorizontalAlignment="Left" Padding="10,4"
                                         Content="恢复默认" Click="ResetCustomSettingsButton_Click"/>
                                 <Button Style="{StaticResource PrimaryButton}" HorizontalAlignment="Right" Padding="14,4"
                                         Content="完成" Click="DoneSettingsButton_Click"/>
@@ -724,16 +727,16 @@
                         <!-- 顶部标题与元数据 -->
                         <Grid Grid.Row="0">
                             <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                <TextBlock x:Name="PreviewTypeIcon" Style="{StaticResource IconText}" Text="&#xE890;" FontSize="15" Foreground="{DynamicResource AccentBrush}" Margin="0,0,8,0"/>
-                                <TextBlock x:Name="PreviewTitle" Text="快速预览与分析" Foreground="{StaticResource TextPrimaryBrush}" FontSize="13.5" FontWeight="SemiBold"/>
-                                <Border Background="{StaticResource SurfaceBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" CornerRadius="5" Padding="6,2" Margin="10,0,0,0">
-                                    <TextBlock x:Name="PreviewMetaText" Text="元数据" Foreground="{StaticResource TextSecondaryBrush}" FontSize="9.5"/>
+                                <Path x:Name="PreviewTypeIcon" Data="{StaticResource IconEyeGeometry}" Width="15" Height="15" Stretch="Uniform" Fill="{DynamicResource AccentBrush}" Margin="0,0,8,0"/>
+                                <TextBlock x:Name="PreviewTitle" Text="快速预览与分析" Foreground="{DynamicResource TextPrimaryBrush}" FontSize="13.5" FontWeight="SemiBold"/>
+                                <Border Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="5" Padding="6,2" Margin="10,0,0,0">
+                                    <TextBlock x:Name="PreviewMetaText" Text="元数据" Foreground="{DynamicResource TextSecondaryBrush}" FontSize="9.5"/>
                                 </Border>
                             </StackPanel>
                             <Button Style="{StaticResource RoundIconButton}" Width="26" Height="26"
                                     HorizontalAlignment="Right" VerticalAlignment="Center"
                                     AutomationProperties.Name="关闭预览" Click="ClosePreviewButton_Click">
-                                <TextBlock Style="{StaticResource IconText}" Text="&#xE711;" FontSize="9" Foreground="{StaticResource TextSecondaryBrush}"/>
+                                <Path Data="{StaticResource IconCloseGeometry}" Width="9" Height="9" Stretch="Uniform" Fill="{DynamicResource TextSecondaryBrush}"/>
                             </Button>
                         </Grid>
 
@@ -741,7 +744,7 @@
                         <Grid Grid.Row="1" Margin="0,8,0,8">
                             <!-- 图片预览模式 -->
                             <Grid x:Name="ImagePreviewContainer" Visibility="Collapsed">
-                                <Border Background="{StaticResource SurfaceBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" CornerRadius="8" ClipToBounds="True">
+                                <Border Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="8" ClipToBounds="True">
                                     <Grid>
                                         <Image x:Name="LargeImagePreview" Stretch="Uniform" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="8"/>
                                         <Border HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="8" Background="#CC0F172A" CornerRadius="6" Padding="8,4">
@@ -760,7 +763,7 @@
                                 </Grid.RowDefinitions>
 
                                 <!-- JSON 一键格式化提示栏 -->
-                                <Border x:Name="JsonBanner" Grid.Row="0" Visibility="Collapsed" Background="#EFF6FF" BorderBrush="#BFDBFE" BorderThickness="1" CornerRadius="7" Padding="10,6" Margin="0,0,0,6">
+                                <Border x:Name="JsonBanner" Grid.Row="0" Visibility="Collapsed" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource AccentBrush}" BorderThickness="1" CornerRadius="7" Padding="10,6" Margin="0,0,0,6">
                                     <Grid>
                                         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                                             <TextBlock Text="✨ 检测到 JSON 数据结构" Foreground="{DynamicResource AccentBrush}" FontWeight="SemiBold" FontSize="11" VerticalAlignment="Center"/>
@@ -773,23 +776,23 @@
                                 </Border>
 
                                 <!-- 文本内容编辑/预览区 -->
-                                <Border Grid.Row="1" Background="{StaticResource SurfaceBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" CornerRadius="8">
+                                <Border Grid.Row="1" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="8">
                                     <TextBox x:Name="PreviewTextBox" Background="Transparent" BorderThickness="0" Padding="10"
-                                             Foreground="{StaticResource TextPrimaryBrush}" FontFamily="Cascadia Code, Consolas, Microsoft YaHei UI"
+                                             Foreground="{DynamicResource TextPrimaryBrush}" FontFamily="Cascadia Code, Consolas, Microsoft YaHei UI"
                                              FontSize="11.5" IsReadOnly="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto"
                                              SelectionBrush="{DynamicResource AccentBrush}"/>
                                 </Border>
 
                                 <!-- 智能分词 (大爆炸分词 Chips) -->
-                                <Border x:Name="TokenizerContainer" Grid.Row="2" Margin="0,6,0,0" Background="{StaticResource SurfaceBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" CornerRadius="8" Padding="8,6">
+                                <Border x:Name="TokenizerContainer" Grid.Row="2" Margin="0,6,0,0" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="8" Padding="8,6">
                                     <Grid>
                                         <Grid.RowDefinitions>
                                             <RowDefinition Height="Auto"/>
                                             <RowDefinition Height="Auto"/>
                                         </Grid.RowDefinitions>
                                         <StackPanel Grid.Row="0" Orientation="Horizontal" Margin="2,0,0,4">
-                                            <TextBlock Text="💡 智能分词" Foreground="{StaticResource TextSecondaryBrush}" FontSize="10" FontWeight="SemiBold"/>
-                                            <TextBlock Text=" (点击单个词直接复制，按住拖动可自由取词)" Foreground="{StaticResource TextTertiaryBrush}" FontSize="9.5" Margin="4,0,0,0"/>
+                                            <TextBlock Text="💡 智能分词" Foreground="{DynamicResource TextSecondaryBrush}" FontSize="10" FontWeight="SemiBold"/>
+                                            <TextBlock Text=" (点击单个词直接复制，按住拖动可自由取词)" Foreground="{DynamicResource TextTertiaryBrush}" FontSize="9.5" Margin="4,0,0,0"/>
                                         </StackPanel>
                                         <ScrollViewer Grid.Row="1" MaxHeight="64" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
                                             <WrapPanel x:Name="WordChipsPanel"/>
@@ -800,7 +803,7 @@
                         </Grid>
 
                         <!-- 底部操作按钮栏 (多种复制模式) -->
-                        <Border Grid.Row="2" Background="{StaticResource SurfaceBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" CornerRadius="8" Padding="6,4">
+                        <Border Grid.Row="2" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="8" Padding="6,4">
                             <Grid>
                                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                                     <!-- 图片模式操作 -->
@@ -830,14 +833,14 @@
 
             <!-- 8. 轻量复制成功反馈 Toast 浮层 -->
             <Border x:Name="ToastBorder" Visibility="Collapsed" Grid.RowSpan="5" HorizontalAlignment="Center" VerticalAlignment="Bottom"
-                    Margin="0,0,0,44" Background="#1E293B" BorderBrush="#334155" BorderThickness="1"
+                    Margin="0,0,0,44" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1"
                     CornerRadius="8" Padding="12,6" IsHitTestVisible="False">
                 <Border.Effect>
                     <DropShadowEffect Color="#0F172A" BlurRadius="12" ShadowDepth="3" Opacity="0.2"/>
                 </Border.Effect>
                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                     <TextBlock x:Name="ToastIcon" Style="{StaticResource IconText}" Text="&#xE73E;" Foreground="#4ADE80" FontSize="11" Margin="0,0,6,0"/>
-                    <TextBlock x:Name="ToastText" Text="已复制到剪贴板" Foreground="White" FontSize="10.5" FontWeight="Medium"/>
+                    <TextBlock x:Name="ToastText" Text="已复制到剪贴板" Foreground="{DynamicResource TextPrimaryBrush}" FontSize="10.5" FontWeight="Medium"/>
                 </StackPanel>
             </Border>
         </Grid>

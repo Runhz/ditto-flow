@@ -50,6 +50,7 @@ public sealed class ClipItem : INotifyPropertyChanged
             OnPropertyChanged();
             OnPropertyChanged(nameof(PinColor));
             OnPropertyChanged(nameof(PinGlyph));
+            OnPropertyChanged(nameof(PinGeometry));
             OnPropertyChanged(nameof(PinVisibility));
             OnPropertyChanged(nameof(PinTooltip));
         }
@@ -57,7 +58,36 @@ public sealed class ClipItem : INotifyPropertyChanged
 
     public string PinGlyph => _isPinned ? "\uE840" : "\uE718";
 
+    public System.Windows.Media.Geometry? PinGeometry
+    {
+        get
+        {
+            var key = _isPinned ? "IconPinFilledGeometry" : "IconPinGeometry";
+            return System.Windows.Application.Current?.Resources[key] as System.Windows.Media.Geometry;
+        }
+    }
+
     public string PinTooltip => _isPinned ? "取消常用置顶" : "设为常用短语置顶 (📌)";
+
+    public System.Windows.Media.Geometry? IconGeometry
+    {
+        get
+        {
+            var key = Kind switch
+            {
+                ClipKind.Image => "IconImageGeometry",
+                ClipKind.File => "IconFileGeometry",
+                ClipKind.Code => "IconCodeGeometry",
+                ClipKind.Link => "IconLinkGeometry",
+                ClipKind.Color => "IconColorGeometry",
+                _ => "IconDocTextGeometry"
+            };
+            return System.Windows.Application.Current?.Resources[key] as System.Windows.Media.Geometry;
+        }
+    }
+
+    public System.Windows.Visibility ThumbnailVisibility => Thumbnail != null ? System.Windows.Visibility.Visible : System.Windows.Visibility.Collapsed;
+    public System.Windows.Visibility IconVisibility => Thumbnail == null ? System.Windows.Visibility.Visible : System.Windows.Visibility.Collapsed;
 
     public string SourceApp { get; set; } = "Ditto 历史";
 
@@ -69,6 +99,8 @@ public sealed class ClipItem : INotifyPropertyChanged
             if (ReferenceEquals(_thumbnail, value)) return;
             _thumbnail = value;
             OnPropertyChanged();
+            OnPropertyChanged(nameof(ThumbnailVisibility));
+            OnPropertyChanged(nameof(IconVisibility));
         }
     }
 

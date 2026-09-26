@@ -6,6 +6,7 @@
         <ResourceDictionary>
             <ResourceDictionary.MergedDictionaries>
                 <ResourceDictionary Source="Themes/Brushes.xaml"/>
+                <ResourceDictionary Source="Themes/Icons.xaml"/>
                 <ResourceDictionary Source="Themes/Animations.xaml"/>
                 <ResourceDictionary Source="Themes/ScrollBars.xaml"/>
                 <ResourceDictionary Source="Themes/Controls.xaml"/>

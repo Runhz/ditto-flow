@@ -134,6 +134,12 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         "dark" => "\uE708",
         _ => "\uE774"
     };
+    public System.Windows.Media.Geometry? ThemeGeometry => _settings.ThemeMode switch
+    {
+        "light" => System.Windows.Application.Current?.Resources["IconSunGeometry"] as System.Windows.Media.Geometry,
+        "dark" => System.Windows.Application.Current?.Resources["IconMoonGeometry"] as System.Windows.Media.Geometry,
+        _ => System.Windows.Application.Current?.Resources["IconGlobeGeometry"] as System.Windows.Media.Geometry
+    };
     public string RecordingText => _monitor.IsPaused ? "已暂停记录" : "暂停记录";
     public string RecordingIcon => _monitor.IsPaused ? "\uE768" : "\uE83D";
     public System.Windows.Media.Brush RecordingColor => _monitor.IsPaused
@@ -1601,7 +1607,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             // Dark Midnight Slate palette (Linear / Raycast)
             SetResourceColor("WindowBrush", "#0F172A");
             SetResourceColor("SurfaceBrush", "#1E293B");
-            SetResourceColor("SurfaceRaisedBrush", "#1E293B");
+            SetResourceColor("SurfaceRaisedBrush", "#334155");
             SetResourceColor("BorderBrush", "#334155");
             SetResourceColor("GlassChromeBrush", "#0F172A");
             SetResourceColor("GlassControlBrush", "#1E293B");
@@ -1610,16 +1616,16 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             SetResourceColor("GlassLineBrush", "#334155");
             SetResourceColor("GlassLineSubtleBrush", "#1E293B");
             SetResourceColor("GlassLineDarkBrush", "#475569");
-            SetResourceColor("ContentBrush", "#1E293B");
-            SetResourceColor("CardBackgroundBrush", "#1E293B");
-            SetResourceColor("CardBorderBrush", "#334155");
-            SetResourceColor("CardHoverBrush", "#283548");
-            SetResourceColor("SubtleSeparatorBrush", "#334155");
+            SetResourceColor("ContentBrush", "#0F172A");
+            SetResourceColor("CardBackgroundBrush", "#141D2D");
+            SetResourceColor("CardBorderBrush", "#2A374A");
+            SetResourceColor("CardHoverBrush", "#1E293B");
+            SetResourceColor("SubtleSeparatorBrush", "#2A374A");
             SetResourceColor("TextPrimaryBrush", "#F8FAFC");
             SetResourceColor("TextSecondaryBrush", "#94A3B8");
             SetResourceColor("TextTertiaryBrush", "#64748B");
             SetResourceColor("TextPlaceholderBrush", "#64748B");
-            SetResourceColor("ItemHoverBrush", "#1E293B");
+            SetResourceColor("ItemHoverBrush", "#1A2436");
             SetResourceColor("ItemSelectedBrush", "#1E3A5F");
             SetResourceColor("ItemIndicatorBrush", accentHex);
             SetResourceColor("ControlInactiveTrackBrush", "#334155");
@@ -1659,6 +1665,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         OnPropertyChanged(nameof(RecordingColor));
         OnPropertyChanged(nameof(ThemeTooltip));
         OnPropertyChanged(nameof(ThemeIconGlyph));
+        OnPropertyChanged(nameof(ThemeGeometry));
     }
 
     private static void SetResourceColor(string key, string hex)

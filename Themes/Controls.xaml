@@ -299,7 +299,7 @@
                             </Trigger.ExitActions>
                         </Trigger>
                         <Trigger Property="IsChecked" Value="True">
-                            <Setter TargetName="Chip" Property="Background" Value="{DynamicResource CardBackgroundBrush}"/>
+                            <Setter TargetName="Chip" Property="Background" Value="{DynamicResource SurfaceRaisedBrush}"/>
                             <Setter TargetName="Chip" Property="BorderBrush" Value="{DynamicResource BorderBrush}"/>
                             <Setter TargetName="Chip" Property="BorderThickness" Value="1"/>
                             <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}"/>
@@ -338,7 +338,7 @@
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="ToggleButton">
-                    <Border x:Name="Track" Width="38" Height="22" CornerRadius="11" Background="{StaticResource ControlInactiveTrackBrush}">
+                    <Border x:Name="Track" Width="38" Height="22" CornerRadius="11" Background="{DynamicResource ControlInactiveTrackBrush}">
                         <Grid HorizontalAlignment="Left" Width="18" Height="18" Margin="2,0,0,0">
                             <Grid.RenderTransform>
                                 <TranslateTransform x:Name="KnobTranslate" X="0"/>
