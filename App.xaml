@@ -3,13 +3,13 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              ShutdownMode="OnExplicitShutdown">
     <Application.Resources>
-        <SolidColorBrush x:Key="WindowBrush" Color="#F2F2F7"/>
-        <SolidColorBrush x:Key="SurfaceBrush" Color="#E9E9EF"/>
-        <SolidColorBrush x:Key="SurfaceRaisedBrush" Color="#F8F9FC"/>
-        <SolidColorBrush x:Key="BorderBrush" Color="#54FFFFFF"/>
-        <SolidColorBrush x:Key="TextPrimaryBrush" Color="#17191D"/>
-        <SolidColorBrush x:Key="TextSecondaryBrush" Color="#747983"/>
-        <SolidColorBrush x:Key="AccentBrush" Color="#0088FF"/>
-        <SolidColorBrush x:Key="AmberBrush" Color="#FF9F0A"/>
+        <ResourceDictionary>
+            <ResourceDictionary.MergedDictionaries>
+                <ResourceDictionary Source="Themes/Brushes.xaml"/>
+                <ResourceDictionary Source="Themes/Animations.xaml"/>
+                <ResourceDictionary Source="Themes/ScrollBars.xaml"/>
+                <ResourceDictionary Source="Themes/Controls.xaml"/>
+            </ResourceDictionary.MergedDictionaries>
+        </ResourceDictionary>
     </Application.Resources>
 </Application>

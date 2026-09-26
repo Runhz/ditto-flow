@@ -17,7 +17,9 @@ public enum ClipKind
 public sealed class ClipItem : INotifyPropertyChanged
 {
     private bool _isFavorite;
-    private BitmapImage? _thumbnail;
+    private bool _isPinned;
+    private bool _isMasked = true;
+    private BitmapSource? _thumbnail;
 
     public long Id { get; init; }
     public long Crc { get; init; }
@@ -25,6 +27,7 @@ public sealed class ClipItem : INotifyPropertyChanged
     public string Text { get; init; } = string.Empty;
     public DateTimeOffset CreatedAt { get; init; }
     public ClipKind Kind { get; init; }
+
     public bool IsFavorite
     {
         get => _isFavorite;
@@ -36,8 +39,26 @@ public sealed class ClipItem : INotifyPropertyChanged
             OnPropertyChanged(nameof(FavoriteColor));
         }
     }
+
+    public bool IsPinned
+    {
+        get => _isPinned;
+        set
+        {
+            if (_isPinned == value) return;
+            _isPinned = value;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(PinColor));
+            OnPropertyChanged(nameof(PinVisibility));
+            OnPropertyChanged(nameof(PinTooltip));
+        }
+    }
+
+    public string PinTooltip => _isPinned ? "取消常用置顶" : "设为常用短语置顶";
+
     public string SourceApp { get; set; } = "Ditto 历史";
-    public BitmapImage? Thumbnail
+
+    public BitmapSource? Thumbnail
     {
         get => _thumbnail;
         set
@@ -48,12 +69,80 @@ public sealed class ClipItem : INotifyPropertyChanged
         }
     }
 
+    private int? _viewportQuickKey;
+
+    public int? ViewportQuickKey
+    {
+        get => _viewportQuickKey;
+        set
+        {
+            if (_viewportQuickKey == value) return;
+            _viewportQuickKey = value;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(QuickKeyText));
+            OnPropertyChanged(nameof(QuickKeyVisibility));
+        }
+    }
+
+    public string QuickKeyText => ViewportQuickKey is >= 1 and <= 9
+        ? ViewportQuickKey.Value.ToString()
+        : (RowNumber is >= 1 and <= 9 && _viewportQuickKey is null ? RowNumber.ToString() : string.Empty);
+
+    public System.Windows.Visibility QuickKeyVisibility => (ViewportQuickKey is >= 1 and <= 9) || (RowNumber is >= 1 and <= 9 && _viewportQuickKey is null)
+        ? System.Windows.Visibility.Visible
+        : System.Windows.Visibility.Collapsed;
+
+    public bool IsSensitive
+    {
+        get
+        {
+            if (Kind != ClipKind.Text || string.IsNullOrWhiteSpace(Text)) return false;
+            var trimmed = Text.Trim();
+            if (trimmed.StartsWith("sk-", StringComparison.OrdinalIgnoreCase)
+                || trimmed.StartsWith("ghp_", StringComparison.OrdinalIgnoreCase)
+                || trimmed.StartsWith("ey", StringComparison.OrdinalIgnoreCase) && trimmed.Contains('.')
+                || trimmed.Contains("password=", StringComparison.OrdinalIgnoreCase)
+                || trimmed.Contains("passwd=", StringComparison.OrdinalIgnoreCase)
+                || trimmed.Contains("token=", StringComparison.OrdinalIgnoreCase)
+                || trimmed.Contains("api_key", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+            if (trimmed.Length == 18 && trimmed[..17].All(char.IsDigit) && (char.IsDigit(trimmed[17]) || trimmed[17] is 'X' or 'x'))
+            {
+                return true;
+            }
+            if (trimmed.Length is >= 16 and <= 19 && trimmed.All(char.IsDigit))
+            {
+                return true;
+            }
+            return false;
+        }
+    }
+
+    public bool IsMasked
+    {
+        get => _isMasked && IsSensitive;
+        set
+        {
+            if (_isMasked == value) return;
+            _isMasked = value;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(DisplayText));
+        }
+    }
+
     public event PropertyChangedEventHandler? PropertyChanged;
 
     public string DisplayText
     {
         get
         {
+            if (IsSensitive && _isMasked)
+            {
+                return "••••••••  (隐私敏感信息已自动脱敏，按 Space 预览查看)";
+            }
+
             if (string.IsNullOrWhiteSpace(Text))
             {
                 return Kind switch
@@ -102,6 +191,12 @@ public sealed class ClipItem : INotifyPropertyChanged
     };
 
     public string FavoriteColor => IsFavorite ? AccentHex : "#70879A";
+
+    public System.Windows.Media.Brush PinColor => _isPinned
+        ? System.Windows.Application.Current.Resources["AccentBrush"] as System.Windows.Media.Brush ?? System.Windows.Media.Brushes.DodgerBlue
+        : System.Windows.Media.Brushes.Transparent;
+
+    public System.Windows.Visibility PinVisibility => _isPinned ? System.Windows.Visibility.Visible : System.Windows.Visibility.Collapsed;
 
     public string RelativeTime
     {

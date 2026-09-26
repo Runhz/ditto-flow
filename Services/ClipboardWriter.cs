@@ -12,6 +12,7 @@ namespace DittoFlow.Services;
 
 public sealed class ClipboardWriter
 {
+    public const string InternalClipboardMarker = "DittoFlow_Internal_Source";
     private readonly ClipRepository _repository;
     private readonly ClipboardMonitor _monitor;
 
@@ -21,11 +22,13 @@ public sealed class ClipboardWriter
         _monitor = monitor;
     }
 
-    public async Task PasteClipAsync(long clipId, IntPtr targetWindow)
+    public async Task<DataObject?> BuildDataObjectAsync(long clipId)
     {
         var formats = await _repository.GetFormatsAsync(clipId);
-        if (formats.Count == 0) return;
+        if (formats.Count == 0) return null;
         var dataObject = new DataObject();
+        dataObject.SetData(InternalClipboardMarker, "1");
+
         foreach (var format in formats)
         {
             if (format.Format == DataFormats.UnicodeText
@@ -45,23 +48,220 @@ public sealed class ClipboardWriter
             else if (format.Format is "PNG" or "CF_DIB" || format.Format == DataFormats.Bitmap)
             {
                 var bitmap = ImageCodec.DecodeBitmap(format.Data, format.Format == "CF_DIB");
-                if (bitmap is not null) dataObject.SetImage(bitmap);
-                if (format.Format == "PNG") dataObject.SetData("PNG", new MemoryStream(format.Data, false));
+                if (bitmap is not null)
+                {
+                    dataObject.SetImage(bitmap);
+                    var dibBytes = ImageCodec.CreateDibBytes(bitmap);
+                    if (dibBytes.Length > 0)
+                    {
+                        dataObject.SetData(DataFormats.Dib, new MemoryStream(dibBytes));
+                        dataObject.SetData("DeviceIndependentBitmap", new MemoryStream(dibBytes));
+                    }
+                }
+                var pngBytes = format.Format == "PNG" ? format.Data : bitmap is not null ? ImageCodec.EncodePng(bitmap) : null;
+                if (pngBytes is not null)
+                {
+                    dataObject.SetData("PNG", new MemoryStream(pngBytes));
+                }
             }
         }
-        if (!await SetClipboardAsync(() => System.Windows.Clipboard.SetDataObject(dataObject, false))) return;
+        return dataObject;
+    }
+
+    public async Task<DataObject?> BuildFileDataObjectAsync(long clipId)
+    {
+        var dataObject = await BuildDataObjectAsync(clipId);
+        if (dataObject is null) return null;
+        var imgData = await _repository.GetImageDataAsync(clipId);
+        if (imgData is not null)
+        {
+            var pngBytes = imgData.Format == "CF_DIB" ? ImageCodec.CreatePngFromDib(imgData.Data) : imgData.Data;
+            if (pngBytes.Length > 0)
+            {
+                var cacheDir = Path.Combine(Path.GetTempPath(), "DittoFlow", "Cache");
+                Directory.CreateDirectory(cacheDir);
+                var tempFile = Path.Combine(cacheDir, $"clip_{clipId}.png");
+                await File.WriteAllBytesAsync(tempFile, pngBytes);
+                var fileDropList = new StringCollection { tempFile };
+                dataObject.SetFileDropList(fileDropList);
+            }
+        }
+        return dataObject;
+    }
+
+    public async Task<bool> CopyAsFileAsync(long clipId)
+    {
+        var dataObject = await BuildFileDataObjectAsync(clipId);
+        if (dataObject is null) return false;
+        return await SetClipboardAsync(() => System.Windows.Clipboard.SetDataObject(dataObject, true));
+    }
+
+    public async Task<bool> WriteClipToClipboardAsync(long clipId)
+    {
+        var formats = await _repository.GetFormatsAsync(clipId);
+        if (formats.Count == 0) return false;
+
+        var pngEntry = formats.FirstOrDefault(f => f.Format == "PNG");
+        var dibEntry = formats.FirstOrDefault(f => f.Format is "CF_DIB" or "DeviceIndependentBitmap");
+
+        if (pngEntry is not null || dibEntry is not null)
+        {
+            byte[] pngBytes;
+            byte[] dibBytes;
+
+            if (pngEntry is not null && dibEntry is not null)
+            {
+                pngBytes = pngEntry.Data;
+                dibBytes = dibEntry.Data;
+            }
+            else if (pngEntry is not null)
+            {
+                pngBytes = pngEntry.Data;
+                var bitmap = ImageCodec.DecodeBitmap(pngBytes, false);
+                dibBytes = bitmap is not null ? ImageCodec.CreateDibBytes(bitmap) : [];
+            }
+            else
+            {
+                dibBytes = dibEntry!.Data;
+                pngBytes = ImageCodec.CreatePngFromDib(dibBytes);
+            }
+
+            if (pngBytes.Length > 0 || dibBytes.Length > 0)
+            {
+                return await SetNativeImageClipboardAsync(dibBytes, pngBytes);
+            }
+        }
+
+        var dataObject = await BuildDataObjectAsync(clipId);
+        if (dataObject is null) return false;
+        return await SetClipboardAsync(() => System.Windows.Clipboard.SetDataObject(dataObject, true));
+    }
+
+    private async Task<bool> SetNativeImageClipboardAsync(byte[] dibBytes, byte[] pngBytes)
+    {
+        for (var attempt = 0; attempt < 8; attempt++)
+        {
+            if (NativeMethods.OpenClipboard(IntPtr.Zero))
+            {
+                try
+                {
+                    NativeMethods.EmptyClipboard();
+
+                    if (dibBytes.Length > 0)
+                    {
+                        var hDib = NativeMethods.GlobalAlloc(NativeMethods.GmemMoveable, (nuint)dibBytes.Length);
+                        if (hDib != IntPtr.Zero)
+                        {
+                            var ptr = NativeMethods.GlobalLock(hDib);
+                            if (ptr != IntPtr.Zero)
+                            {
+                                Marshal.Copy(dibBytes, 0, ptr, dibBytes.Length);
+                                NativeMethods.GlobalUnlock(hDib);
+                                if (NativeMethods.SetClipboardData(NativeMethods.CfDib, hDib) == IntPtr.Zero)
+                                {
+                                    NativeMethods.GlobalFree(hDib);
+                                }
+                            }
+                            else
+                            {
+                                NativeMethods.GlobalFree(hDib);
+                            }
+                        }
+                    }
+
+                    if (pngBytes.Length > 0)
+                    {
+                        var pngFmt = NativeMethods.RegisterClipboardFormat("PNG");
+                        if (pngFmt != 0)
+                        {
+                            var hPng = NativeMethods.GlobalAlloc(NativeMethods.GmemMoveable, (nuint)pngBytes.Length);
+                            if (hPng != IntPtr.Zero)
+                            {
+                                var ptr = NativeMethods.GlobalLock(hPng);
+                                if (ptr != IntPtr.Zero)
+                                {
+                                    Marshal.Copy(pngBytes, 0, ptr, pngBytes.Length);
+                                    NativeMethods.GlobalUnlock(hPng);
+                                    if (NativeMethods.SetClipboardData(pngFmt, hPng) == IntPtr.Zero)
+                                    {
+                                        NativeMethods.GlobalFree(hPng);
+                                    }
+                                }
+                                else
+                                {
+                                    NativeMethods.GlobalFree(hPng);
+                                }
+                            }
+                        }
+                    }
+
+                    var markerFmt = NativeMethods.RegisterClipboardFormat(InternalClipboardMarker);
+                    if (markerFmt != 0)
+                    {
+                        byte[] marker = [1];
+                        var hMarker = NativeMethods.GlobalAlloc(NativeMethods.GmemMoveable, (nuint)marker.Length);
+                        if (hMarker != IntPtr.Zero)
+                        {
+                            var ptr = NativeMethods.GlobalLock(hMarker);
+                            if (ptr != IntPtr.Zero)
+                            {
+                                Marshal.Copy(marker, 0, ptr, marker.Length);
+                                NativeMethods.GlobalUnlock(hMarker);
+                                if (NativeMethods.SetClipboardData(markerFmt, hMarker) == IntPtr.Zero)
+                                {
+                                    NativeMethods.GlobalFree(hMarker);
+                                }
+                            }
+                            else
+                            {
+                                NativeMethods.GlobalFree(hMarker);
+                            }
+                        }
+                    }
+
+                    _monitor.IgnoreCurrentClipboardUpdate();
+                    return true;
+                }
+                finally
+                {
+                    NativeMethods.CloseClipboard();
+                }
+            }
+            await Task.Delay(40 * (attempt + 1));
+        }
+        return false;
+    }
+
+    public async Task PasteClipAsync(long clipId, IntPtr targetWindow)
+    {
+        if (!await WriteClipToClipboardAsync(clipId)) return;
         if (!await ActivateTargetAsync(targetWindow)) return;
         SendControlV();
+    }
+
+    public async Task<bool> CopyClipAsync(long clipId)
+    {
+        return await WriteClipToClipboardAsync(clipId);
     }
 
     public async Task PasteTextAsync(string text, IntPtr targetWindow)
     {
         if (string.IsNullOrEmpty(text)) return;
         var dataObject = new DataObject();
+        dataObject.SetData(InternalClipboardMarker, "1");
         dataObject.SetText(text, TextDataFormat.UnicodeText);
-        if (!await SetClipboardAsync(() => System.Windows.Clipboard.SetDataObject(dataObject, false))) return;
+        if (!await SetClipboardAsync(() => System.Windows.Clipboard.SetDataObject(dataObject, true))) return;
         if (!await ActivateTargetAsync(targetWindow, 220)) return;
         SendControlV();
+    }
+
+    public async Task<bool> CopyTextAsync(string text)
+    {
+        if (string.IsNullOrEmpty(text)) return false;
+        var dataObject = new DataObject();
+        dataObject.SetData(InternalClipboardMarker, "1");
+        dataObject.SetText(text, TextDataFormat.UnicodeText);
+        return await SetClipboardAsync(() => System.Windows.Clipboard.SetDataObject(dataObject, true));
     }
 
     private static async Task<bool> ActivateTargetAsync(IntPtr targetWindow, int firstDelayMilliseconds = 120)

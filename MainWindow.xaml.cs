@@ -72,8 +72,11 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     private string _hotkeyLabel = "Ctrl + B";
     private string _hotkeyStatusText = "从当前应用打开面板";
     private string? _activeHotkeyId;
-    private double _rowHeight = 58;
+    private double _rowHeight = 44;
     private ClipItem? _selectedItem;
+    private ClipItem? _currentPreviewItem;
+    private DispatcherTimer? _toastTimer;
+    private DateTimeOffset _lastShownAt = DateTimeOffset.MinValue;
 
     public MainWindow(bool keepVisibleForQa)
     {
@@ -89,6 +92,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             new("只看文本", "type:text", "\uE8D2", "text"),
             new("只看图片", "type:image", "\uEB9F", "image"),
             new("只看文件", "type:file", "\uE8A5", "file"),
+            new("只看常用", "is:pinned", "\uE718", "pinned"),
             new("只看收藏", "is:favorite", "\uE718", "favorite"),
             new("暂停 / 恢复记录", "Ctrl+Space", "\uE83D", "recording"),
             new("刷新列表", "重新读取本地历史", "\uE72C", "refresh")
@@ -127,6 +131,16 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     {
         get => _selectedItem;
         set { if (ReferenceEquals(_selectedItem, value)) return; _selectedItem = value; OnPropertyChanged(); }
+    }
+    public string AppVersionText
+    {
+        get
+        {
+            var version = typeof(MainWindow).Assembly.GetName().Version;
+            return version is not null
+                ? $"Ditto Flow {version.Major}.{version.Minor}.{version.Build} · 本机离线"
+                : "Ditto Flow 2.4.2 · 本机离线";
+        }
     }
 
     public void InitializeRuntime()
@@ -180,10 +194,39 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             _previousForeground = foreground;
             _previousForegroundCapturedAt = DateTimeOffset.UtcNow;
         }
+        _lastShownAt = DateTimeOffset.UtcNow;
         PositionBottomCenter();
+        App.LogDebug($"ShowPanel: Left={Left}, Top={Top}, Width={ActualWidth}, Height={ActualHeight}, Topmost={Topmost}, IsVisible={IsVisible}");
+        Topmost = true;
         if (!IsVisible) Show();
         WindowState = WindowState.Normal;
         Activate();
+        if (_windowHandle != IntPtr.Zero)
+        {
+            NativeMethods.SetForegroundWindow(_windowHandle);
+        }
+
+        if (!_keepVisibleForQa && !Environment.GetCommandLineArgs().Contains("--qa", StringComparer.OrdinalIgnoreCase))
+        {
+            var fadeIn = new System.Windows.Media.Animation.DoubleAnimation(0.0, 1.0, new Duration(TimeSpan.FromMilliseconds(160)))
+            {
+                EasingFunction = new System.Windows.Media.Animation.CubicEase { EasingMode = System.Windows.Media.Animation.EasingMode.EaseOut }
+            };
+            var slideUp = new System.Windows.Media.Animation.DoubleAnimation(10.0, 0.0, new Duration(TimeSpan.FromMilliseconds(160)))
+            {
+                EasingFunction = new System.Windows.Media.Animation.CubicEase { EasingMode = System.Windows.Media.Animation.EasingMode.EaseOut }
+            };
+            var scale = new System.Windows.Media.Animation.DoubleAnimation(0.97, 1.0, new Duration(TimeSpan.FromMilliseconds(160)))
+            {
+                EasingFunction = new System.Windows.Media.Animation.CubicEase { EasingMode = System.Windows.Media.Animation.EasingMode.EaseOut }
+            };
+
+            RootGlass.BeginAnimation(UIElement.OpacityProperty, fadeIn);
+            WindowTranslate.BeginAnimation(TranslateTransform.YProperty, slideUp);
+            WindowScale.BeginAnimation(ScaleTransform.ScaleXProperty, scale);
+            WindowScale.BeginAnimation(ScaleTransform.ScaleYProperty, scale);
+        }
+
         SearchBox.Focus();
         Keyboard.Focus(SearchBox);
         SearchBox.SelectAll();
@@ -197,16 +240,37 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         SearchBox.CaretIndex = value.Length;
     }
 
-    public async Task RenderPreviewAsync(string outputPath, bool showSettings, bool showCustomSettings = false)
+    public async Task RenderPreviewAsync(string outputPath, bool showSettings, bool showCustomSettings = false, bool showQuickLook = false)
     {
+        RootGlass.BeginAnimation(UIElement.OpacityProperty, null);
+        WindowTranslate.BeginAnimation(TranslateTransform.YProperty, null);
+        WindowScale.BeginAnimation(ScaleTransform.ScaleXProperty, null);
+        WindowScale.BeginAnimation(ScaleTransform.ScaleYProperty, null);
+        RootGlass.Opacity = 1.0;
+        WindowTranslate.Y = 0;
+        WindowScale.ScaleX = 1.0;
+        WindowScale.ScaleY = 1.0;
         await LoadFirstPageAsync(false);
         SettingsPanel.Visibility = showSettings ? Visibility.Visible : Visibility.Collapsed;
         if (showSettings)
         {
+            SettingsPanel.Opacity = 1.0;
+            SettingsSheetTranslate.Y = 0;
+            SettingsSheetScale.ScaleX = 1.0;
+            SettingsSheetScale.ScaleY = 1.0;
             SynchronizeSettingsControls();
-            SelectSettingsPage(showCustomSettings);
+            SelectSettingsPage(showCustomSettings, animate: false);
+        }
+        else if (showQuickLook && Items.Count > 0)
+        {
+            await ShowPreviewAnimated(Items[0]);
+            PreviewPanel.Opacity = 1.0;
+            PreviewSheetTranslate.Y = 0;
+            PreviewSheetScale.ScaleX = 1.0;
+            PreviewSheetScale.ScaleY = 1.0;
         }
         UpdateLayout();
+        await Task.Delay(250);
         await Dispatcher.Yield(DispatcherPriority.Render);
         var dpi = VisualTreeHelper.GetDpi(this);
         var bitmap = new RenderTargetBitmap(
@@ -247,9 +311,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             _hasDeferredNewest = _historyRevision != historyRevision;
             SelectedItem = selectedId is null ? Items.FirstOrDefault() : Items.FirstOrDefault(item => item.Id == selectedId) ?? Items.FirstOrDefault();
             UpdateResultState();
-            _ = Dispatcher.BeginInvoke(
-                new Action(() => _ = LoadVisibleThumbnailsAsync()),
-                DispatcherPriority.Background);
+            await LoadVisibleThumbnailsAsync();
             if (_hasDeferredNewest && IsVisible && (_clipScrollViewer?.VerticalOffset ?? 0) <= 1)
                 _ = Dispatcher.BeginInvoke(new Action(() => _ = LoadFirstPageAsync(true)), DispatcherPriority.Background);
         }
@@ -276,9 +338,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             _nextCursor = page.NextCursor;
             _totalCount = page.TotalCount;
             UpdateResultState();
-            _ = Dispatcher.BeginInvoke(
-                new Action(() => _ = LoadVisibleThumbnailsAsync()),
-                DispatcherPriority.Background);
+            await LoadVisibleThumbnailsAsync();
         }
         catch (Exception exception) { Debug.WriteLine(exception); }
         finally { _isLoading = false; }
@@ -303,7 +363,12 @@ public partial class MainWindow : Window, INotifyPropertyChanged
 
     private IntPtr WindowMessageHook(IntPtr hwnd, int message, IntPtr wParam, IntPtr lParam, ref bool handled)
     {
-        if (message == NativeMethods.WmHotkey && wParam.ToInt32() == HotkeyId) { ShowPanel(); handled = true; }
+        if (message == NativeMethods.WmHotkey && wParam.ToInt32() == HotkeyId)
+        {
+            App.LogDebug("WindowMessageHook: WmHotkey received, calling ShowPanel()");
+            ShowPanel();
+            handled = true;
+        }
         else if (message == NativeMethods.WmClipboardUpdate)
         {
             var source = GetForegroundAppInfo();
@@ -366,7 +431,24 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         SearchPlaceholder.Visibility = string.IsNullOrEmpty(SearchBox.Text) ? Visibility.Visible : Visibility.Collapsed;
         ClearSearchButton.Visibility = string.IsNullOrEmpty(SearchBox.Text) ? Visibility.Collapsed : Visibility.Visible;
         var commandMode = SearchBox.Text.StartsWith('>');
-        CommandPanel.Visibility = commandMode ? Visibility.Visible : Visibility.Collapsed;
+        if (commandMode && CommandPanel.Visibility != Visibility.Visible)
+        {
+            CommandPanel.Visibility = Visibility.Visible;
+            var fadeIn = new System.Windows.Media.Animation.DoubleAnimation(0.0, 1.0, new Duration(TimeSpan.FromMilliseconds(140)))
+            {
+                EasingFunction = new System.Windows.Media.Animation.CubicEase { EasingMode = System.Windows.Media.Animation.EasingMode.EaseOut }
+            };
+            var slide = new System.Windows.Media.Animation.DoubleAnimation(-8.0, 0.0, new Duration(TimeSpan.FromMilliseconds(140)))
+            {
+                EasingFunction = new System.Windows.Media.Animation.CubicEase { EasingMode = System.Windows.Media.Animation.EasingMode.EaseOut }
+            };
+            CommandPanel.BeginAnimation(UIElement.OpacityProperty, fadeIn);
+            CommandPanelTranslate.BeginAnimation(TranslateTransform.YProperty, slide);
+        }
+        else if (!commandMode)
+        {
+            CommandPanel.Visibility = Visibility.Collapsed;
+        }
         EmptyState.Visibility = Visibility.Collapsed;
         if (_suppressSearchRefresh) return;
         _searchCancellation?.Cancel();
@@ -393,7 +475,28 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         if (_suppressFilterChange || !IsLoaded || sender is not RadioButton { Tag: string filter }) return;
         _filter = filter;
         SectionTitle = FilterTitle(filter);
+        AnimateListTransition();
         await LoadFirstPageAsync(false);
+    }
+
+    private void AnimateListTransition()
+    {
+        var fade = new System.Windows.Media.Animation.DoubleAnimation
+        {
+            From = 0.35,
+            To = 1.0,
+            Duration = TimeSpan.FromMilliseconds(220),
+            EasingFunction = new System.Windows.Media.Animation.CubicEase { EasingMode = System.Windows.Media.Animation.EasingMode.EaseOut }
+        };
+        var slide = new System.Windows.Media.Animation.DoubleAnimation
+        {
+            From = 10.0,
+            To = 0.0,
+            Duration = TimeSpan.FromMilliseconds(240),
+            EasingFunction = new System.Windows.Media.Animation.CubicEase { EasingMode = System.Windows.Media.Animation.EasingMode.EaseOut }
+        };
+        ClipList.BeginAnimation(UIElement.OpacityProperty, fade);
+        ClipListTranslate.BeginAnimation(TranslateTransform.YProperty, slide);
     }
 
     private async void PasteButton_Click(object sender, RoutedEventArgs e)
@@ -449,7 +552,8 @@ public partial class MainWindow : Window, INotifyPropertyChanged
 
     private void MoreButton_Click(object sender, RoutedEventArgs e)
     {
-        if (sender is not Button { ContextMenu: { } menu } button) return;
+        if (sender is not Button button) return;
+        var menu = (ContextMenu)Resources["SharedClipContextMenu"];
         var transformable = SelectedItem?.IsTransformable == true;
         foreach (var item in menu.Items.OfType<MenuItem>().Where(item => Equals(item.Tag, "Transform")))
             item.IsEnabled = transformable;
@@ -458,7 +562,425 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         menu.IsOpen = true;
     }
 
+    private void ClipList_PreviewMouseRightButtonDown(object sender, MouseButtonEventArgs e)
+    {
+        if (e.OriginalSource is DependencyObject source && ItemsControl.ContainerFromElement(ClipList, source) is ListViewItem item)
+        {
+            if (!item.IsSelected)
+            {
+                ClipList.SelectedItem = item.DataContext;
+            }
+        }
+        var menu = (ContextMenu)Resources["SharedClipContextMenu"];
+        var transformable = SelectedItem?.IsTransformable == true;
+        foreach (var mi in menu.Items.OfType<MenuItem>().Where(it => Equals(it.Tag, "Transform")))
+            mi.IsEnabled = transformable;
+    }
+
+    private async void CopyAsFileMenu_Click(object sender, RoutedEventArgs e)
+    {
+        if (SelectedItem is null) return;
+        var success = await _writer.CopyAsFileAsync(SelectedItem.Id);
+        if (success)
+        {
+            ShowToast("已按文件形式复制到剪贴板", "\uE8A5");
+        }
+    }
+
+    private async void QuickKeyBadge_MouseLeftButtonUp(object sender, MouseButtonEventArgs e)
+    {
+        e.Handled = true;
+        if (sender is FrameworkElement { DataContext: ClipItem item })
+        {
+            SelectedItem = item;
+            await CopySelectedAsync();
+            ShowToast($"已复制快捷项 [{item.QuickKeyText}]");
+        }
+    }
+
+    private System.Windows.Point _dragStartPoint;
+    private bool _isDragging;
+
+    private void ClipList_PreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+    {
+        _dragStartPoint = e.GetPosition(null);
+    }
+
+    private async void ClipList_PreviewMouseMove(object sender, System.Windows.Input.MouseEventArgs e)
+    {
+        if (e.LeftButton != MouseButtonState.Pressed || _isDragging) return;
+
+        System.Windows.Point currentPoint = e.GetPosition(null);
+        Vector diff = _dragStartPoint - currentPoint;
+
+        if (Math.Abs(diff.X) > SystemParameters.MinimumHorizontalDragDistance * 2 ||
+            Math.Abs(diff.Y) > SystemParameters.MinimumVerticalDragDistance * 2)
+        {
+            if (e.OriginalSource is not DependencyObject source) return;
+            var container = ItemsControl.ContainerFromElement(ClipList, source) as ListViewItem;
+            if (container is null) return;
+
+            var itemsToDrag = new List<ClipItem>();
+            if (ClipList.SelectedItems.Count > 1 && container.IsSelected)
+            {
+                itemsToDrag.AddRange(ClipList.SelectedItems.Cast<ClipItem>());
+            }
+            else if (container.DataContext is ClipItem singleItem)
+            {
+                itemsToDrag.Add(singleItem);
+            }
+
+            if (itemsToDrag.Count == 0) return;
+
+            _isDragging = true;
+            try
+            {
+                var dataObject = new System.Windows.DataObject();
+                var filePaths = new List<string>();
+                var texts = new List<string>();
+
+                foreach (var item in itemsToDrag)
+                {
+                    if (item.Kind == ClipKind.File)
+                    {
+                        var formats = await _repository.GetFormatsAsync(item.Id);
+                        var fileFormat = formats.FirstOrDefault(f => f.Format == System.Windows.DataFormats.FileDrop);
+                        if (fileFormat is not null)
+                        {
+                            var files = System.Text.Json.JsonSerializer.Deserialize<string[]>(fileFormat.Data) ?? [];
+                            filePaths.AddRange(files.Where(File.Exists));
+                        }
+                    }
+                    else if (item.Kind == ClipKind.Image)
+                    {
+                        var cacheDir = Path.Combine(Path.GetTempPath(), "DittoFlow", "DragCache");
+                        Directory.CreateDirectory(cacheDir);
+                        var tempFile = Path.Combine(cacheDir, $"drag_{item.Id}.png");
+                        var imgData = await _repository.GetImageDataAsync(item.Id);
+                        if (imgData is not null)
+                        {
+                            var pngBytes = imgData.Format == "CF_DIB" ? ImageCodec.CreatePngFromDib(imgData.Data) : imgData.Data;
+                            if (pngBytes.Length > 0)
+                            {
+                                await File.WriteAllBytesAsync(tempFile, pngBytes);
+                                filePaths.Add(tempFile);
+                            }
+                        }
+                    }
+
+                    if (!string.IsNullOrEmpty(item.Text))
+                    {
+                        texts.Add(item.Text);
+                    }
+                }
+
+                if (filePaths.Count > 0)
+                {
+                    var fileCollection = new System.Collections.Specialized.StringCollection();
+                    fileCollection.AddRange(filePaths.ToArray());
+                    dataObject.SetFileDropList(fileCollection);
+                }
+
+                if (texts.Count > 0)
+                {
+                    dataObject.SetText(string.Join(Environment.NewLine + Environment.NewLine, texts));
+                }
+
+                DragDrop.DoDragDrop(ClipList, dataObject, System.Windows.DragDropEffects.Copy);
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"Drag drop error: {ex.Message}");
+            }
+            finally
+            {
+                _isDragging = false;
+            }
+        }
+    }
+
     private async void FavoriteSelectedMenu_Click(object sender, RoutedEventArgs e) { if (SelectedItem is not null) await ToggleFavoriteAsync(SelectedItem); }
+
+    private async void PinClipButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button { DataContext: ClipItem item }) await TogglePinItemAsync(item);
+    }
+
+    private async void PinSelectedMenu_Click(object sender, RoutedEventArgs e)
+    {
+        if (SelectedItem is not null) await TogglePinItemAsync(SelectedItem);
+    }
+
+    private async Task TogglePinItemAsync(ClipItem item)
+    {
+        item.IsPinned = !item.IsPinned;
+        await _repository.SetPinnedAsync(item.Id, item.IsPinned);
+        ShowToast(item.IsPinned ? "📌 已设为常用短语置顶" : "已取消常用置顶");
+        await LoadFirstPageAsync(true);
+    }
+
+    private async void PreviewClipButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button { DataContext: ClipItem item })
+        {
+            SelectedItem = item;
+            await ShowPreviewAnimated(item);
+        }
+    }
+
+    private async void PreviewSelectedMenu_Click(object sender, RoutedEventArgs e)
+    {
+        if (SelectedItem is not null) await ShowPreviewAnimated(SelectedItem);
+    }
+
+    private async void MergeSelectedMenu_Click(object sender, RoutedEventArgs e) => await BatchMergeSelectedAsync();
+
+    private async Task BatchMergeSelectedAsync()
+    {
+        var selectedItems = ClipList.SelectedItems.Cast<ClipItem>().ToList();
+        if (selectedItems.Count == 0) return;
+        if (selectedItems.Count == 1)
+        {
+            await CopySelectedAsync();
+            return;
+        }
+        var merged = TextTransforms.MergeTexts(selectedItems.Select(x => x.Text));
+        await _writer.CopyTextAsync(merged);
+        ShowToast($"✨ 已合并复制 {selectedItems.Count} 条记录");
+    }
+
+    private async Task CopySelectedAsync()
+    {
+        var selected = SelectedItem;
+        if (selected is null) return;
+        await _writer.CopyClipAsync(selected.Id);
+        ShowToast("已复制到剪贴板");
+    }
+
+    private void ClosePreviewButton_Click(object sender, RoutedEventArgs e) => ClosePreviewAnimated();
+
+    private void ClosePreviewAnimated()
+    {
+        if (PreviewPanel.Visibility != Visibility.Visible) return;
+        var fadeOut = new System.Windows.Media.Animation.DoubleAnimation(1.0, 0.0, new Duration(TimeSpan.FromMilliseconds(140)))
+        {
+            EasingFunction = new System.Windows.Media.Animation.CubicEase { EasingMode = System.Windows.Media.Animation.EasingMode.EaseOut }
+        };
+        var slideDown = new System.Windows.Media.Animation.DoubleAnimation(0.0, 10.0, new Duration(TimeSpan.FromMilliseconds(140)))
+        {
+            EasingFunction = new System.Windows.Media.Animation.CubicEase { EasingMode = System.Windows.Media.Animation.EasingMode.EaseOut }
+        };
+        fadeOut.Completed += (_, _) =>
+        {
+            PreviewPanel.Visibility = Visibility.Collapsed;
+            PreviewPanel.BeginAnimation(UIElement.OpacityProperty, null);
+            PreviewSheetTranslate.BeginAnimation(TranslateTransform.YProperty, null);
+            PreviewSheetScale.BeginAnimation(ScaleTransform.ScaleXProperty, null);
+            PreviewSheetScale.BeginAnimation(ScaleTransform.ScaleYProperty, null);
+            PreviewPanel.Opacity = 1.0;
+            PreviewSheetTranslate.Y = 0;
+            PreviewSheetScale.ScaleX = 1.0;
+            PreviewSheetScale.ScaleY = 1.0;
+            LargeImagePreview.Source = null;
+        };
+        PreviewPanel.BeginAnimation(UIElement.OpacityProperty, fadeOut);
+        PreviewSheetTranslate.BeginAnimation(TranslateTransform.YProperty, slideDown);
+    }
+
+    private async Task ShowPreviewAnimated(ClipItem item)
+    {
+        _currentPreviewItem = item;
+        PreviewTitle.Text = item.Kind == ClipKind.Image ? "图像原图预览" : "文本与智能分析";
+        PreviewMetaText.Text = $"{item.SourceApp} · {item.RelativeTime}";
+
+        if (item.Kind == ClipKind.Image)
+        {
+            ImagePreviewContainer.Visibility = Visibility.Visible;
+            TextPreviewContainer.Visibility = Visibility.Collapsed;
+            ImageSaveAsButton.Visibility = Visibility.Visible;
+            CopyDIBButton.Visibility = Visibility.Visible;
+            CopyFormattedTextButton.Visibility = Visibility.Collapsed;
+            CopyPlainTextButton.Visibility = Visibility.Collapsed;
+
+            var imgData = await _repository.GetImageDataAsync(item.Id);
+            if (imgData is not null)
+            {
+                var bmp = ImageCodec.DecodeBitmap(imgData.Data, imgData.Format == "CF_DIB");
+                LargeImagePreview.Source = bmp;
+                var (w, h) = ImageCodec.GetImageDimensions(imgData.Data, imgData.Format == "CF_DIB");
+                var sizeStr = ImageCodec.FormatFileSize(imgData.Data.Length);
+                ImageDetailInfo.Text = $"{w} × {h} · {sizeStr}";
+            }
+        }
+        else
+        {
+            ImagePreviewContainer.Visibility = Visibility.Collapsed;
+            TextPreviewContainer.Visibility = Visibility.Visible;
+            ImageSaveAsButton.Visibility = Visibility.Collapsed;
+            CopyDIBButton.Visibility = Visibility.Collapsed;
+            CopyFormattedTextButton.Visibility = Visibility.Visible;
+            CopyPlainTextButton.Visibility = Visibility.Visible;
+
+            item.IsMasked = false;
+            PreviewTextBox.Text = item.Text;
+
+            if (TextTransforms.IsJson(item.Text))
+            {
+                JsonBanner.Visibility = Visibility.Visible;
+            }
+            else
+            {
+                JsonBanner.Visibility = Visibility.Collapsed;
+            }
+
+            WordChipsPanel.Children.Clear();
+            var tokens = SmartTokenizer.Tokenize(item.Text);
+            if (tokens.Count > 0)
+            {
+                TokenizerContainer.Visibility = Visibility.Visible;
+                foreach (var token in tokens)
+                {
+                    var chipBtn = new Button
+                    {
+                        Style = FindResource("WordChipButton") as Style,
+                        Content = token,
+                        Margin = new Thickness(2, 2, 2, 2),
+                        Tag = token,
+                        ToolTip = $"点击复制词块: {token}"
+                    };
+                    chipBtn.Click += WordChip_Click;
+                    WordChipsPanel.Children.Add(chipBtn);
+                }
+            }
+            else
+            {
+                TokenizerContainer.Visibility = Visibility.Collapsed;
+            }
+        }
+
+        PreviewPanel.Visibility = Visibility.Visible;
+        var fadeIn = new System.Windows.Media.Animation.DoubleAnimation(0.0, 1.0, new Duration(TimeSpan.FromMilliseconds(180)))
+        {
+            EasingFunction = new System.Windows.Media.Animation.CubicEase { EasingMode = System.Windows.Media.Animation.EasingMode.EaseOut }
+        };
+        PreviewPanel.BeginAnimation(UIElement.OpacityProperty, fadeIn);
+
+        var slideUp = new System.Windows.Media.Animation.DoubleAnimation(16.0, 0.0, new Duration(TimeSpan.FromMilliseconds(220)))
+        {
+            EasingFunction = new System.Windows.Media.Animation.CubicEase { EasingMode = System.Windows.Media.Animation.EasingMode.EaseOut }
+        };
+        PreviewSheetTranslate.BeginAnimation(TranslateTransform.YProperty, slideUp);
+
+        var scale = new System.Windows.Media.Animation.DoubleAnimation(0.96, 1.0, new Duration(TimeSpan.FromMilliseconds(220)))
+        {
+            EasingFunction = new System.Windows.Media.Animation.CubicEase { EasingMode = System.Windows.Media.Animation.EasingMode.EaseOut }
+        };
+        PreviewSheetScale.BeginAnimation(ScaleTransform.ScaleXProperty, scale);
+        PreviewSheetScale.BeginAnimation(ScaleTransform.ScaleYProperty, scale);
+    }
+
+    private async void WordChip_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button { Tag: string token })
+        {
+            await _writer.CopyTextAsync(token);
+            ShowToast($"已复制词块: {token}");
+        }
+    }
+
+    private async void FormatJsonButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_currentPreviewItem is not null)
+        {
+            var formatted = TextTransforms.FormatJson(_currentPreviewItem.Text);
+            PreviewTextBox.Text = formatted;
+            await _writer.CopyTextAsync(formatted);
+            ShowToast("✨ JSON 已美化排版并复制");
+        }
+    }
+
+    private async void SaveAsButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_currentPreviewItem is not null && _currentPreviewItem.Kind == ClipKind.Image)
+        {
+            var imgData = await _repository.GetImageDataAsync(_currentPreviewItem.Id);
+            if (imgData is not null)
+            {
+                var dialog = new Microsoft.Win32.SaveFileDialog
+                {
+                    Filter = "PNG 图像 (*.png)|*.png|所有文件 (*.*)|*.*",
+                    FileName = $"image_{DateTime.Now:yyyyMMdd_HHmmss}.png"
+                };
+                if (dialog.ShowDialog(this) == true)
+                {
+                    var pngBytes = imgData.Format == "CF_DIB" ? ImageCodec.CreatePngFromDib(imgData.Data) : imgData.Data;
+                    await File.WriteAllBytesAsync(dialog.FileName, pngBytes);
+                    ShowToast("已保存图片至本地");
+                }
+            }
+        }
+    }
+
+    private async void CopyDIBButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_currentPreviewItem is not null)
+        {
+            await _writer.CopyClipAsync(_currentPreviewItem.Id);
+            ShowToast("已复制原图 (Win32 DIB 高保真)");
+        }
+    }
+
+    private async void CopyFormattedTextButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_currentPreviewItem is not null)
+        {
+            await _writer.CopyClipAsync(_currentPreviewItem.Id);
+            ShowToast("已复制原格式数据");
+        }
+    }
+
+    private async void CopyPlainTextButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_currentPreviewItem is not null)
+        {
+            await _writer.CopyTextAsync(PreviewTextBox.Text);
+            ShowToast("已复制为纯文本");
+        }
+    }
+
+    private async void PreviewPasteButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_currentPreviewItem is not null)
+        {
+            ClosePreviewAnimated();
+            SelectedItem = _currentPreviewItem;
+            await PasteSelectedAsync();
+        }
+    }
+
+    private void ShowToast(string message, string icon = "\uE73E")
+    {
+        ToastText.Text = message;
+        ToastIcon.Text = icon;
+        ToastBorder.Visibility = Visibility.Visible;
+        ToastBorder.Opacity = 1.0;
+
+        _toastTimer?.Stop();
+        _toastTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1800) };
+        _toastTimer.Tick += (_, _) =>
+        {
+            _toastTimer.Stop();
+            var fade = new System.Windows.Media.Animation.DoubleAnimation(1.0, 0.0, new Duration(TimeSpan.FromMilliseconds(200)));
+            fade.Completed += (_, _) =>
+            {
+                ToastBorder.Visibility = Visibility.Collapsed;
+                ToastBorder.Opacity = 1.0;
+            };
+            ToastBorder.BeginAnimation(UIElement.OpacityProperty, fade);
+        };
+        _toastTimer.Start();
+    }
+
     private async void DeleteSelectedMenu_Click(object sender, RoutedEventArgs e) => await DeleteSelectedAsync();
 
     private async Task DeleteSelectedAsync()
@@ -481,9 +1003,72 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     }
     private void ClipList_SelectionChanged(object sender, SelectionChangedEventArgs e) { }
 
+    private double _targetScrollOffset = -1;
+    private bool _isScrollTickerRunning;
+    private readonly HashSet<long> _loadingThumbnails = [];
+
+    private void ClipList_PreviewMouseWheel(object sender, MouseWheelEventArgs e)
+    {
+        EnsureScrollViewer();
+        if (_clipScrollViewer is null) return;
+
+        e.Handled = true;
+
+        double currentOffset = _clipScrollViewer.VerticalOffset;
+        if (_targetScrollOffset < 0 || Math.Abs(_targetScrollOffset - currentOffset) > 300)
+        {
+            _targetScrollOffset = currentOffset;
+        }
+
+        double delta = (e.Delta / 120.0) * 110.0;
+        _targetScrollOffset = Math.Clamp(_targetScrollOffset - delta, 0, _clipScrollViewer.ScrollableHeight);
+
+        if (!_isScrollTickerRunning)
+        {
+            _isScrollTickerRunning = true;
+            CompositionTarget.Rendering += SmoothScrollTicker;
+        }
+    }
+
+    private void SmoothScrollTicker(object? sender, EventArgs e)
+    {
+        if (_clipScrollViewer is null)
+        {
+            StopScrollTicker();
+            return;
+        }
+
+        double current = _clipScrollViewer.VerticalOffset;
+        double diff = _targetScrollOffset - current;
+
+        if (Math.Abs(diff) < 0.6)
+        {
+            _clipScrollViewer.ScrollToVerticalOffset(_targetScrollOffset);
+            StopScrollTicker();
+        }
+        else
+        {
+            _clipScrollViewer.ScrollToVerticalOffset(current + diff * 0.28);
+        }
+    }
+
+    private void StopScrollTicker()
+    {
+        if (_isScrollTickerRunning)
+        {
+            _isScrollTickerRunning = false;
+            CompositionTarget.Rendering -= SmoothScrollTicker;
+        }
+    }
+
     private async void ClipList_ScrollChanged(object sender, ScrollChangedEventArgs e)
     {
         _clipScrollViewer ??= e.OriginalSource as ScrollViewer;
+        if (Math.Abs(e.VerticalChange) > 0.1 && !_isScrollTickerRunning)
+        {
+            _targetScrollOffset = e.VerticalOffset;
+        }
+        UpdateViewportQuickKeys();
         if (e.VerticalOffset <= 1 && _hasDeferredNewest && !_isLoading) await LoadFirstPageAsync(true);
         else if (e.VerticalOffset + e.ViewportHeight >= e.ExtentHeight - 100) await LoadNextPageAsync();
         await LoadVisibleThumbnailsAsync();
@@ -491,26 +1076,67 @@ public partial class MainWindow : Window, INotifyPropertyChanged
 
     private async Task LoadVisibleThumbnailsAsync()
     {
-        if (!IsVisible) return;
-        foreach (var item in Items.Where(item => item.Kind == ClipKind.Image && item.Thumbnail is null).Take(20))
+        List<ClipItem> candidates;
+        lock (_loadingThumbnails)
         {
-            if (ClipList.ItemContainerGenerator.ContainerFromItem(item) is not ListViewItem { IsVisible: true }) continue;
-            await LoadThumbnailAsync(item);
+            candidates = Items.Where(item => item.Kind == ClipKind.Image && item.Thumbnail is null && !_loadingThumbnails.Contains(item.Id))
+                              .Take(25)
+                              .ToList();
+            foreach (var c in candidates) _loadingThumbnails.Add(c.Id);
+        }
+        if (candidates.Count == 0) return;
+
+        foreach (var item in candidates)
+        {
+            try
+            {
+                var image = await _repository.GetImageDataAsync(item.Id);
+                if (image is not null)
+                {
+                    var thumb = ImageCodec.DecodeThumbnail(image.Data, image.Format == "CF_DIB", width: 64);
+                    if (thumb is not null)
+                    {
+                        item.Thumbnail = thumb;
+                    }
+                }
+            }
+            catch (Exception exception)
+            {
+                Debug.WriteLine(exception);
+            }
+            finally
+            {
+                lock (_loadingThumbnails)
+                {
+                    _loadingThumbnails.Remove(item.Id);
+                }
+            }
         }
     }
 
     private async Task LoadThumbnailAsync(ClipItem item)
     {
         var image = await _repository.GetImageDataAsync(item.Id);
-        if (image is not null) item.Thumbnail = ImageCodec.DecodeThumbnail(image.Data, image.Format == "CF_DIB");
+        if (image is not null) item.Thumbnail = ImageCodec.DecodeThumbnail(image.Data, image.Format == "CF_DIB", width: 64);
     }
 
     private async void Window_PreviewKeyDown(object sender, System.Windows.Input.KeyEventArgs e)
     {
         if (e.Key == Key.Escape)
         {
-            if (SettingsPanel.Visibility == Visibility.Visible) { SaveExcludedApps(); SettingsPanel.Visibility = Visibility.Collapsed; } else HidePanel();
+            if (PreviewPanel.Visibility == Visibility.Visible) { ClosePreviewAnimated(); }
+            else if (SettingsPanel.Visibility == Visibility.Visible) { CloseSettingsAnimated(); }
+            else HidePanel();
             e.Handled = true; return;
+        }
+        if (PreviewPanel.Visibility == Visibility.Visible)
+        {
+            if (e.Key == Key.Enter)
+            {
+                PreviewPasteButton_Click(this, null!);
+                e.Handled = true;
+            }
+            return;
         }
         if (SettingsPanel.Visibility == Visibility.Visible) return;
         if (CommandPanel.Visibility == Visibility.Visible)
@@ -528,14 +1154,38 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         {
             await EnsureCurrentResultsAsync(); if (SelectedItem is not null) await ToggleFavoriteAsync(SelectedItem); e.Handled = true; return;
         }
+        if (Keyboard.Modifiers == ModifierKeys.Control && e.Key == Key.T)
+        {
+            await EnsureCurrentResultsAsync(); if (SelectedItem is not null) await TogglePinItemAsync(SelectedItem); e.Handled = true; return;
+        }
+        if (Keyboard.Modifiers == ModifierKeys.Control && e.Key == Key.C)
+        {
+            await EnsureCurrentResultsAsync();
+            if (ClipList.SelectedItems.Count > 1) await BatchMergeSelectedAsync();
+            else if (SelectedItem is not null) await CopySelectedAsync();
+            e.Handled = true; return;
+        }
         if (Keyboard.Modifiers == (ModifierKeys.Control | ModifierKeys.Shift))
         {
+            if (e.Key == Key.C) { await EnsureCurrentResultsAsync(); CopyAsFileMenu_Click(this, null!); e.Handled = true; return; }
             if (e.Key == Key.F) { await EnsureCurrentResultsAsync(); await PasteTransformedAsync(TextTransforms.CleanWhitespace); e.Handled = true; return; }
-            if (e.Key == Key.M) { await EnsureCurrentResultsAsync(); await PasteTransformedAsync(TextTransforms.MergeWhitespace); e.Handled = true; return; }
+            if (e.Key == Key.M)
+            {
+                await EnsureCurrentResultsAsync();
+                if (ClipList.SelectedItems.Count > 1) await BatchMergeSelectedAsync();
+                else await PasteTransformedAsync(TextTransforms.MergeWhitespace);
+                e.Handled = true; return;
+            }
             if (e.Key == Key.U) { await EnsureCurrentResultsAsync(); await PasteTransformedAsync(TextTransforms.ToggleCase); e.Handled = true; return; }
         }
         if (Keyboard.Modifiers != ModifierKeys.None) return;
         if (e.Key == Key.Delete && string.IsNullOrEmpty(SearchBox.Text)) { await DeleteSelectedAsync(); e.Handled = true; return; }
+        if (e.Key == Key.Space && string.IsNullOrEmpty(SearchBox.Text) && SelectedItem is not null)
+        {
+            await EnsureCurrentResultsAsync();
+            if (SelectedItem is not null) await ShowPreviewAnimated(SelectedItem);
+            e.Handled = true; return;
+        }
         if (e.Key == Key.Enter) { await EnsureCurrentResultsAsync(); await PasteSelectedAsync(); e.Handled = true; return; }
         if (e.Key is Key.Down or Key.Up)
         {
@@ -544,11 +1194,21 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             if (ClipList.SelectedItem is not null) ClipList.ScrollIntoView(ClipList.SelectedItem);
             e.Handled = true; return;
         }
-        var index = e.Key switch { >= Key.D1 and <= Key.D9 => e.Key - Key.D1, >= Key.NumPad1 and <= Key.NumPad9 => e.Key - Key.NumPad1, _ => -1 };
-        if (index >= 0 && string.IsNullOrEmpty(SearchBox.Text))
+        var keyNum = e.Key switch { >= Key.D1 and <= Key.D9 => e.Key - Key.D1 + 1, >= Key.NumPad1 and <= Key.NumPad9 => e.Key - Key.NumPad1 + 1, _ => -1 };
+        if (keyNum >= 1 && keyNum <= 9 && string.IsNullOrEmpty(SearchBox.Text))
         {
             await EnsureCurrentResultsAsync();
-            if (index < Items.Count) { SelectedItem = Items[index]; await PasteSelectedAsync(); }
+            var targetItem = Items.FirstOrDefault(it => it.ViewportQuickKey == keyNum);
+            if (targetItem is not null)
+            {
+                SelectedItem = targetItem;
+                await PasteSelectedAsync();
+            }
+            else
+            {
+                var fallbackIndex = keyNum - 1;
+                if (fallbackIndex < Items.Count) { SelectedItem = Items[fallbackIndex]; await PasteSelectedAsync(); }
+            }
             e.Handled = true;
         }
     }
@@ -586,20 +1246,17 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     {
         if (SettingsPanel.Visibility == Visibility.Visible)
         {
-            SaveExcludedApps();
-            SettingsPanel.Visibility = Visibility.Collapsed;
+            CloseSettingsAnimated();
             return;
         }
-        SynchronizeSettingsControls();
-        SelectSettingsPage(custom: false);
-        SettingsPanel.Visibility = Visibility.Visible;
+        ShowSettingsAnimated(custom: false);
     }
-    private void CloseSettingsButton_Click(object sender, RoutedEventArgs e)
+    private void CloseSettingsButton_Click(object sender, RoutedEventArgs e) => CloseSettingsAnimated();
+    private async void RefreshHistoryButton_Click(object sender, RoutedEventArgs e)
     {
-        SaveExcludedApps();
-        SettingsPanel.Visibility = Visibility.Collapsed;
+        CloseSettingsAnimated();
+        await LoadFirstPageAsync(true);
     }
-    private async void RefreshHistoryButton_Click(object sender, RoutedEventArgs e) { await LoadFirstPageAsync(true); SettingsPanel.Visibility = Visibility.Collapsed; }
     private async void ClearHistoryButton_Click(object sender, RoutedEventArgs e)
     {
         var answer = MessageBox.Show(
@@ -610,7 +1267,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             MessageBoxResult.Cancel);
         if (answer != MessageBoxResult.OK) return;
         await _repository.ClearUnfavoritedAsync();
-        SettingsPanel.Visibility = Visibility.Collapsed;
+        CloseSettingsAnimated();
         await LoadFirstPageAsync(false);
     }
     private void HistoryLimit_Loaded(object sender, RoutedEventArgs e)
@@ -630,7 +1287,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     private void SettingsTab_Checked(object sender, RoutedEventArgs e)
     {
         if (_suppressSettingsChange || !IsLoaded || sender is not RadioButton { Tag: string page }) return;
-        SelectSettingsPage(string.Equals(page, "custom", StringComparison.Ordinal));
+        SelectSettingsPage(string.Equals(page, "custom", StringComparison.Ordinal), animate: true);
     }
     private void AccentTheme_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
@@ -676,15 +1333,14 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         _ = TryRegisterHotkey("ctrl_b", persist: true);
         SynchronizeSettingsControls();
     }
-    private void DoneSettingsButton_Click(object sender, RoutedEventArgs e)
-    {
-        SaveExcludedApps();
-        SettingsPanel.Visibility = Visibility.Collapsed;
-    }
+    private void DoneSettingsButton_Click(object sender, RoutedEventArgs e) => CloseSettingsAnimated();
     private void ExitButton_Click(object sender, RoutedEventArgs e) => ExitApplication();
     private void Header_MouseLeftButtonDown(object sender, MouseButtonEventArgs e) { if (e.LeftButton == MouseButtonState.Pressed && e.OriginalSource is not TextBox) DragMove(); }
     private void Window_Deactivated(object? sender, EventArgs e)
     {
+        var elapsed = (DateTimeOffset.UtcNow - _lastShownAt).TotalMilliseconds;
+        App.LogDebug($"Window_Deactivated called, elapsed={elapsed:F0}ms");
+        if (elapsed < 450) return;
         if (!_keepVisibleForQa && !Environment.GetCommandLineArgs().Contains("--qa", StringComparer.OrdinalIgnoreCase) && SettingsPanel.Visibility != Visibility.Visible)
             Dispatcher.BeginInvoke(HidePanel, DispatcherPriority.Background);
     }
@@ -700,9 +1356,29 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     }
     private void HidePanel()
     {
+        App.LogDebug("HidePanel called");
         SaveExcludedApps();
         _searchCancellation?.Cancel(); _searchCancellation = null; _suppressSearchRefresh = true; SearchText = string.Empty; SearchBox.Clear(); _suppressSearchRefresh = false;
-        SettingsPanel.Visibility = Visibility.Collapsed; CommandPanel.Visibility = Visibility.Collapsed; Hide();
+        SettingsPanel.Visibility = Visibility.Collapsed;
+        SettingsPanel.BeginAnimation(UIElement.OpacityProperty, null);
+        SettingsSheetTranslate.BeginAnimation(TranslateTransform.YProperty, null);
+        SettingsSheetScale.BeginAnimation(ScaleTransform.ScaleXProperty, null);
+        SettingsSheetScale.BeginAnimation(ScaleTransform.ScaleYProperty, null);
+        SettingsPanel.Opacity = 1.0;
+        SettingsSheetTranslate.Y = 0;
+        SettingsSheetScale.ScaleX = 1.0;
+        SettingsSheetScale.ScaleY = 1.0;
+        CommandPanel.Visibility = Visibility.Collapsed;
+        RootGlass.BeginAnimation(UIElement.OpacityProperty, null);
+        WindowTranslate.BeginAnimation(TranslateTransform.YProperty, null);
+        WindowScale.BeginAnimation(ScaleTransform.ScaleXProperty, null);
+        WindowScale.BeginAnimation(ScaleTransform.ScaleYProperty, null);
+        RootGlass.Opacity = 1.0;
+        WindowTranslate.Y = 0;
+        WindowScale.ScaleX = 1.0;
+        WindowScale.ScaleY = 1.0;
+        Topmost = false;
+        Hide();
         _ = Dispatcher.BeginInvoke(new Action(TrimWorkingSet), DispatcherPriority.ApplicationIdle);
     }
 
@@ -790,12 +1466,14 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         if (previousId is not null) NativeMethods.UnregisterHotKey(_windowHandle, HotkeyId);
         if (NativeMethods.RegisterHotKey(_windowHandle, HotkeyId, option.Modifiers | NativeMethods.ModNoRepeat, option.Key))
         {
+            App.LogDebug($"RegisterHotKey SUCCEEDED for {option.Id} ({option.Label})");
             _activeHotkeyId = option.Id;
             HotkeyLabel = option.Label;
             HotkeyStatusText = "从当前应用打开面板";
             if (persist) _settings.Hotkey = option.Id;
             return true;
         }
+        App.LogDebug($"RegisterHotKey FAILED for {option.Id} ({option.Label})");
 
         if (previousId is not null && HotkeyOptions.TryGetValue(previousId, out var previous))
         {
@@ -817,14 +1495,13 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     {
         var accent = _settings.AccentTheme switch
         {
-            "mint" => (MediaColor)MediaColorConverter.ConvertFromString("#00BFA8"),
-            "purple" => (MediaColor)MediaColorConverter.ConvertFromString("#7657FF"),
-            "orange" => (MediaColor)MediaColorConverter.ConvertFromString("#FF8D28"),
-            _ => (MediaColor)MediaColorConverter.ConvertFromString("#0088FF")
+            "mint" => (MediaColor)MediaColorConverter.ConvertFromString("#10B981"),
+            "purple" => (MediaColor)MediaColorConverter.ConvertFromString("#8B5CF6"),
+            "orange" => (MediaColor)MediaColorConverter.ConvertFromString("#F59E0B"),
+            _ => (MediaColor)MediaColorConverter.ConvertFromString("#2563EB")
         };
         System.Windows.Application.Current.Resources["AccentBrush"] = new SolidColorBrush(accent);
-        var glassAlpha = ResolveGlassAlpha(_settings.GlassStrength);
-        RootGlass.Background = new SolidColorBrush(MediaColor.FromArgb(glassAlpha, 0xF8, 0xF9, 0xFC));
+        RootGlass.Background = new SolidColorBrush(MediaColor.FromRgb(0xFF, 0xFF, 0xFF));
         RowHeight = ResolveRowHeight(_settings.ListDensity);
         OnPropertyChanged(nameof(RecordingColor));
     }
@@ -838,9 +1515,9 @@ public partial class MainWindow : Window, INotifyPropertyChanged
 
     internal static double ResolveRowHeight(string density) => density switch
     {
-        "compact" => 50,
-        "comfortable" => 66,
-        _ => 58
+        "compact" => 40,
+        "comfortable" => 50,
+        _ => 44
     };
 
     internal static string? ResolveHotkeyLabel(string id) => HotkeyOptions.TryGetValue(id, out var option) ? option.Label : null;
@@ -859,12 +1536,93 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         finally { _suppressSettingsChange = false; }
     }
 
-    private void SelectSettingsPage(bool custom)
+    private void ShowSettingsAnimated(bool custom = false)
     {
-        GeneralSettingsContent.Visibility = custom ? Visibility.Collapsed : Visibility.Visible;
-        CustomSettingsContent.Visibility = custom ? Visibility.Visible : Visibility.Collapsed;
-        GeneralSettingsActions.Visibility = custom ? Visibility.Collapsed : Visibility.Visible;
-        CustomSettingsActions.Visibility = custom ? Visibility.Visible : Visibility.Collapsed;
+        SynchronizeSettingsControls();
+        SelectSettingsPage(custom, animate: false);
+        SettingsPanel.Visibility = Visibility.Visible;
+
+        var fadeIn = new System.Windows.Media.Animation.DoubleAnimation(0.0, 1.0, new Duration(TimeSpan.FromMilliseconds(180)))
+        {
+            EasingFunction = new System.Windows.Media.Animation.CubicEase { EasingMode = System.Windows.Media.Animation.EasingMode.EaseOut }
+        };
+        SettingsPanel.BeginAnimation(UIElement.OpacityProperty, fadeIn);
+
+        var slideUp = new System.Windows.Media.Animation.DoubleAnimation(16.0, 0.0, new Duration(TimeSpan.FromMilliseconds(220)))
+        {
+            EasingFunction = new System.Windows.Media.Animation.CubicEase { EasingMode = System.Windows.Media.Animation.EasingMode.EaseOut }
+        };
+        SettingsSheetTranslate.BeginAnimation(TranslateTransform.YProperty, slideUp);
+
+        var scale = new System.Windows.Media.Animation.DoubleAnimation(0.96, 1.0, new Duration(TimeSpan.FromMilliseconds(220)))
+        {
+            EasingFunction = new System.Windows.Media.Animation.CubicEase { EasingMode = System.Windows.Media.Animation.EasingMode.EaseOut }
+        };
+        SettingsSheetScale.BeginAnimation(ScaleTransform.ScaleXProperty, scale);
+        SettingsSheetScale.BeginAnimation(ScaleTransform.ScaleYProperty, scale);
+    }
+
+    private void CloseSettingsAnimated()
+    {
+        SaveExcludedApps();
+        var fadeOut = new System.Windows.Media.Animation.DoubleAnimation(1.0, 0.0, new Duration(TimeSpan.FromMilliseconds(140)))
+        {
+            EasingFunction = new System.Windows.Media.Animation.CubicEase { EasingMode = System.Windows.Media.Animation.EasingMode.EaseOut }
+        };
+        var slideDown = new System.Windows.Media.Animation.DoubleAnimation(0.0, 10.0, new Duration(TimeSpan.FromMilliseconds(140)))
+        {
+            EasingFunction = new System.Windows.Media.Animation.CubicEase { EasingMode = System.Windows.Media.Animation.EasingMode.EaseOut }
+        };
+        fadeOut.Completed += (_, _) =>
+        {
+            SettingsPanel.Visibility = Visibility.Collapsed;
+            SettingsPanel.BeginAnimation(UIElement.OpacityProperty, null);
+            SettingsSheetTranslate.BeginAnimation(TranslateTransform.YProperty, null);
+            SettingsSheetScale.BeginAnimation(ScaleTransform.ScaleXProperty, null);
+            SettingsSheetScale.BeginAnimation(ScaleTransform.ScaleYProperty, null);
+            SettingsPanel.Opacity = 1.0;
+            SettingsSheetTranslate.Y = 0;
+            SettingsSheetScale.ScaleX = 1.0;
+            SettingsSheetScale.ScaleY = 1.0;
+        };
+        SettingsPanel.BeginAnimation(UIElement.OpacityProperty, fadeOut);
+        SettingsSheetTranslate.BeginAnimation(TranslateTransform.YProperty, slideDown);
+    }
+
+    private void SelectSettingsPage(bool custom, bool animate = true)
+    {
+        var targetContent = custom ? CustomSettingsContent : GeneralSettingsContent;
+        var hideContent = custom ? GeneralSettingsContent : CustomSettingsContent;
+        var targetActions = custom ? CustomSettingsActions : GeneralSettingsActions;
+        var hideActions = custom ? GeneralSettingsActions : CustomSettingsActions;
+        var targetTranslate = custom ? CustomContentTranslate : GeneralContentTranslate;
+
+        hideContent.Visibility = Visibility.Collapsed;
+        hideActions.Visibility = Visibility.Collapsed;
+        targetContent.Visibility = Visibility.Visible;
+        targetActions.Visibility = Visibility.Visible;
+
+        if (animate && IsLoaded && IsVisible)
+        {
+            var fadeIn = new System.Windows.Media.Animation.DoubleAnimation(0.0, 1.0, new Duration(TimeSpan.FromMilliseconds(160)))
+            {
+                EasingFunction = new System.Windows.Media.Animation.CubicEase { EasingMode = System.Windows.Media.Animation.EasingMode.EaseOut }
+            };
+            var slide = new System.Windows.Media.Animation.DoubleAnimation(custom ? 8.0 : -8.0, 0.0, new Duration(TimeSpan.FromMilliseconds(160)))
+            {
+                EasingFunction = new System.Windows.Media.Animation.CubicEase { EasingMode = System.Windows.Media.Animation.EasingMode.EaseOut }
+            };
+            targetContent.BeginAnimation(UIElement.OpacityProperty, fadeIn);
+            targetTranslate.BeginAnimation(TranslateTransform.XProperty, slide);
+        }
+        else
+        {
+            targetContent.BeginAnimation(UIElement.OpacityProperty, null);
+            targetTranslate.BeginAnimation(TranslateTransform.XProperty, null);
+            targetContent.Opacity = 1.0;
+            targetTranslate.X = 0;
+        }
+
         _suppressSettingsChange = true;
         try
         {
@@ -894,6 +1652,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         "text" => "文本记录",
         "image" => "图片记录",
         "file" => "文件记录",
+        "pinned" => "常用短语",
         "favorite" => "我的收藏",
         _ => "最近记录"
     };
@@ -924,6 +1683,68 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         }
         return null;
     }
-    private void RenumberItems() { for (var index = 0; index < Items.Count; index++) Items[index].RowNumber = index + 1; ClipList.Items.Refresh(); }
+    private void UpdateViewportQuickKeys()
+    {
+        if (Items.Count == 0) return;
+
+        EnsureScrollViewer();
+        int firstVisibleIndex = 0;
+        if (_clipScrollViewer is not null)
+        {
+            double rowH = _rowHeight > 0 ? _rowHeight + 2 : 46.0;
+            firstVisibleIndex = Math.Max(0, (int)Math.Floor((_clipScrollViewer.VerticalOffset + 2) / rowH));
+        }
+
+        int pageIndex = firstVisibleIndex / 9;
+        int pageStart = pageIndex * 9;
+
+        for (int i = 0; i < Items.Count; i++)
+        {
+            var item = Items[i];
+            int keyNum = (i >= pageStart && i < pageStart + 9) ? (i - pageStart + 1) : 0;
+            if (keyNum is >= 1 and <= 9)
+            {
+                if (item.ViewportQuickKey != keyNum) item.ViewportQuickKey = keyNum;
+            }
+            else
+            {
+                if (item.ViewportQuickKey != null) item.ViewportQuickKey = null;
+            }
+        }
+    }
+
+    private void RenumberItems()
+    {
+        for (var index = 0; index < Items.Count; index++)
+        {
+            Items[index].RowNumber = index + 1;
+        }
+        UpdateViewportQuickKeys();
+        ClipList.Items.Refresh();
+    }
     private void OnPropertyChanged([CallerMemberName] string? propertyName = null) => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(propertyName));
+}
+
+public static class ScrollAnimationHelper
+{
+    public static readonly DependencyProperty VerticalOffsetProperty =
+        DependencyProperty.RegisterAttached(
+            "VerticalOffset",
+            typeof(double),
+            typeof(ScrollAnimationHelper),
+            new FrameworkPropertyMetadata(0.0, OnVerticalOffsetChanged));
+
+    public static double GetVerticalOffset(DependencyObject target) =>
+        (double)target.GetValue(VerticalOffsetProperty);
+
+    public static void SetVerticalOffset(DependencyObject target, double value) =>
+        target.SetValue(VerticalOffsetProperty, value);
+
+    private static void OnVerticalOffsetChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
+    {
+        if (d is ScrollViewer sv)
+        {
+            sv.ScrollToVerticalOffset((double)e.NewValue);
+        }
+    }
 }

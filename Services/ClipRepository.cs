@@ -10,10 +10,7 @@ public sealed class ClipRepository
 
     public ClipRepository(string? databasePath = null)
     {
-        DatabasePath = databasePath ?? Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-            "DittoFlow",
-            "history.db");
+        DatabasePath = databasePath ?? ResolveDefaultDatabasePath();
         Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(DatabasePath))!);
         _connectionString = new SqliteConnectionStringBuilder
         {
@@ -24,6 +21,39 @@ public sealed class ClipRepository
             DefaultTimeout = 5
         }.ToString();
         InitializeDatabase();
+    }
+
+    public static string ResolveDefaultDatabasePath()
+    {
+        try
+        {
+            if (Directory.Exists(@"D:\"))
+            {
+                var dPath = @"D:\DittoFlowData\history.db";
+                var roamingPath = Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+                    "DittoFlow",
+                    "history.db");
+
+                if (!File.Exists(dPath) && File.Exists(roamingPath))
+                {
+                    Directory.CreateDirectory(@"D:\DittoFlowData");
+                    File.Copy(roamingPath, dPath, true);
+                    if (File.Exists(roamingPath + "-wal")) File.Copy(roamingPath + "-wal", dPath + "-wal", true);
+                    if (File.Exists(roamingPath + "-shm")) File.Copy(roamingPath + "-shm", dPath + "-shm", true);
+                }
+                return dPath;
+            }
+        }
+        catch
+        {
+            // fallback
+        }
+
+        return Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+            "DittoFlow",
+            "history.db");
     }
 
     public string DatabasePath { get; }
@@ -40,7 +70,11 @@ public sealed class ClipRepository
         var clauses = new List<string> { "1 = 1" };
         if (!string.IsNullOrEmpty(search))
         {
-            clauses.Add("(c.text LIKE $search ESCAPE '\\' COLLATE NOCASE OR c.source_app LIKE $search ESCAPE '\\' COLLATE NOCASE)");
+            var keywords = search.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            for (var i = 0; i < keywords.Length; i++)
+            {
+                clauses.Add($"(c.text LIKE $search_{i} ESCAPE '\\' COLLATE NOCASE OR c.source_app LIKE $search_{i} ESCAPE '\\' COLLATE NOCASE)");
+            }
         }
         clauses.Add(filter switch
         {
@@ -48,6 +82,7 @@ public sealed class ClipRepository
             "image" => "c.kind = 'image'",
             "file" => "c.kind = 'file'",
             "favorite" => "c.is_favorite = 1",
+            "pinned" => "c.is_pinned = 1",
             _ => "1 = 1"
         });
         if (cursor is not null)
@@ -60,10 +95,10 @@ public sealed class ClipRepository
         await connection.OpenAsync(cancellationToken);
         await using var command = connection.CreateCommand();
         command.CommandText = $"""
-            SELECT c.id, c.text, c.kind, c.source_app, c.created_at, c.is_favorite
+            SELECT c.id, c.text, c.kind, c.source_app, c.created_at, c.is_favorite, c.is_pinned
             FROM clips c
             WHERE {where}
-            ORDER BY c.created_at DESC, c.id DESC
+            ORDER BY c.is_pinned DESC, c.created_at DESC, c.id DESC
             LIMIT $limit;
             """;
         command.Parameters.AddWithValue("$limit", limit + 1);
@@ -101,7 +136,7 @@ public sealed class ClipRepository
         await connection.OpenAsync(cancellationToken);
         await using var command = connection.CreateCommand();
         command.CommandText = """
-            SELECT id, text, kind, source_app, created_at, is_favorite
+            SELECT id, text, kind, source_app, created_at, is_favorite, is_pinned
             FROM clips WHERE id = $id;
             """;
         command.Parameters.AddWithValue("$id", id);
@@ -209,6 +244,28 @@ public sealed class ClipRepository
         return value is not null && value is not DBNull && Convert.ToInt64(value) == 1;
     }
 
+    public async Task SetPinnedAsync(long clipId, bool isPinned)
+    {
+        await using var connection = new SqliteConnection(_connectionString);
+        await connection.OpenAsync();
+        await using var command = connection.CreateCommand();
+        command.CommandText = "UPDATE clips SET is_pinned = $pinned WHERE id = $id;";
+        command.Parameters.AddWithValue("$id", clipId);
+        command.Parameters.AddWithValue("$pinned", isPinned ? 1 : 0);
+        await command.ExecuteNonQueryAsync();
+    }
+
+    public async Task<bool> IsPinnedAsync(long clipId)
+    {
+        await using var connection = new SqliteConnection(_connectionString);
+        await connection.OpenAsync();
+        await using var command = connection.CreateCommand();
+        command.CommandText = "SELECT is_pinned FROM clips WHERE id = $id;";
+        command.Parameters.AddWithValue("$id", clipId);
+        var value = await command.ExecuteScalarAsync();
+        return value is not null && value is not DBNull && Convert.ToInt64(value) == 1;
+    }
+
     public async Task DeleteAsync(long clipId)
     {
         await using var connection = new SqliteConnection(_connectionString);
@@ -224,7 +281,7 @@ public sealed class ClipRepository
         await using var connection = new SqliteConnection(_connectionString);
         await connection.OpenAsync();
         await using var command = connection.CreateCommand();
-        command.CommandText = "DELETE FROM clips WHERE is_favorite = 0;";
+        command.CommandText = "DELETE FROM clips WHERE is_favorite = 0 AND is_pinned = 0;";
         return await command.ExecuteNonQueryAsync();
     }
 
@@ -281,6 +338,7 @@ public sealed class ClipRepository
                 source_app TEXT NOT NULL DEFAULT '',
                 created_at INTEGER NOT NULL,
                 is_favorite INTEGER NOT NULL DEFAULT 0,
+                is_pinned INTEGER NOT NULL DEFAULT 0,
                 legacy_id INTEGER UNIQUE
             );
             CREATE TABLE IF NOT EXISTS clip_formats (
@@ -296,8 +354,20 @@ public sealed class ClipRepository
             CREATE INDEX IF NOT EXISTS clips_order ON clips(created_at DESC, id DESC);
             CREATE INDEX IF NOT EXISTS clips_kind ON clips(kind, created_at DESC, id DESC);
             CREATE INDEX IF NOT EXISTS clips_favorite ON clips(is_favorite, created_at DESC, id DESC);
+            CREATE INDEX IF NOT EXISTS clips_pinned ON clips(is_pinned DESC, created_at DESC, id DESC);
             """;
         command.ExecuteNonQuery();
+
+        try
+        {
+            using var alterCmd = connection.CreateCommand();
+            alterCmd.CommandText = "ALTER TABLE clips ADD COLUMN is_pinned INTEGER NOT NULL DEFAULT 0;";
+            alterCmd.ExecuteNonQuery();
+        }
+        catch
+        {
+            // Column already exists
+        }
     }
 
     private static async Task<ClipWriteResult> InsertSnapshotAsync(
@@ -385,10 +455,10 @@ public sealed class ClipRepository
         command.Transaction = transaction;
         command.CommandText = """
             DELETE FROM clips
-            WHERE is_favorite = 0
+            WHERE is_favorite = 0 AND is_pinned = 0
               AND id NOT IN (
                   SELECT id FROM clips
-                  WHERE is_favorite = 0
+                  WHERE is_favorite = 0 AND is_pinned = 0
                   ORDER BY created_at DESC, id DESC
                   LIMIT $limit
               );
@@ -424,7 +494,11 @@ public sealed class ClipRepository
         var clauses = new List<string> { "1 = 1" };
         if (!string.IsNullOrEmpty(search))
         {
-            clauses.Add("(text LIKE $search ESCAPE '\\' COLLATE NOCASE OR source_app LIKE $search ESCAPE '\\' COLLATE NOCASE)");
+            var keywords = search.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            for (var i = 0; i < keywords.Length; i++)
+            {
+                clauses.Add($"(text LIKE $search_{i} ESCAPE '\\' COLLATE NOCASE OR source_app LIKE $search_{i} ESCAPE '\\' COLLATE NOCASE)");
+            }
         }
         clauses.Add(filter switch
         {
@@ -432,6 +506,7 @@ public sealed class ClipRepository
             "image" => "kind = 'image'",
             "file" => "kind = 'file'",
             "favorite" => "is_favorite = 1",
+            "pinned" => "is_pinned = 1",
             _ => "1 = 1"
         });
         await using var command = connection.CreateCommand();
@@ -444,8 +519,12 @@ public sealed class ClipRepository
     {
         if (!string.IsNullOrEmpty(search))
         {
-            var escaped = search.Replace("\\", "\\\\").Replace("%", "\\%").Replace("_", "\\_");
-            command.Parameters.AddWithValue("$search", $"%{escaped}%");
+            var keywords = search.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            for (var i = 0; i < keywords.Length; i++)
+            {
+                var escaped = keywords[i].Replace("\\", "\\\\").Replace("%", "\\%").Replace("_", "\\_");
+                command.Parameters.AddWithValue($"$search_{i}", $"%{escaped}%");
+            }
         }
     }
 
@@ -456,7 +535,8 @@ public sealed class ClipRepository
         Kind = StorageToKind(reader.GetString(2)),
         SourceApp = string.IsNullOrWhiteSpace(reader.GetString(3)) ? "本机" : reader.GetString(3),
         CreatedAt = DateTimeOffset.FromUnixTimeMilliseconds(reader.GetInt64(4)),
-        IsFavorite = reader.GetInt64(5) == 1
+        IsFavorite = reader.GetInt64(5) == 1,
+        IsPinned = reader.FieldCount > 6 && reader.GetInt64(6) == 1
     };
 
     private static string KindToStorage(ClipKind kind) => kind switch

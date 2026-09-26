@@ -63,6 +63,8 @@ public sealed partial class ClipboardMonitor
 
     internal static ClipboardSnapshot? CaptureDataObject(System.Windows.IDataObject dataObject, string sourceApp)
     {
+        if (dataObject.GetDataPresent(ClipboardWriter.InternalClipboardMarker, false)) return null;
+
         var formats = new List<ClipboardFormatData>();
         var text = ReadText(dataObject);
 

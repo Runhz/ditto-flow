@@ -31,19 +31,23 @@ public static class SelfTestRunner
                 $"你好 世界{Environment.NewLine}第二行";
             checks["merge_whitespace"] = TextTransforms.MergeWhitespace("  A \r\n B\tC ") == "A B C";
             checks["toggle_case"] = TextTransforms.ToggleCase("Hello 世界") == "HELLO 世界";
+            checks["json_format"] = TextTransforms.IsJson("{\"name\":\"test\"}") && TextTransforms.FormatJson("{\"name\":\"test\"}").Contains("\"name\": \"test\"");
+            checks["batch_merge"] = TextTransforms.MergeTexts(["line 1", "line 2"]) == $"line 1{Environment.NewLine}{Environment.NewLine}line 2";
+            var tokens = SmartTokenizer.Tokenize("访问 https://github.com 并联系 13800138000 测试分词");
+            checks["smart_tokenizer"] = tokens.Contains("https://github.com") && tokens.Contains("13800138000") && tokens.Contains("测试");
             var placement = MainWindow.CalculateBottomCenter(
                 new System.Drawing.Rectangle(0, 0, 1920, 1040),
-                620 * 1.5,
-                480 * 1.5,
+                640 * 1.5,
+                570 * 1.5,
                 1.5,
                 1.5,
                 22);
-            checks["fixed_bottom_center"] = Math.Abs(placement.Left * 1.5 + 620 * 1.5 / 2 - 960) < 0.01
-                                             && Math.Abs(1040 - (placement.Top * 1.5 + 480 * 1.5) - 22 * 1.5) < 0.01;
+            checks["fixed_bottom_center"] = Math.Abs(placement.Left * 1.5 + 640 * 1.5 / 2 - 960) < 0.01
+                                             && Math.Abs(1040 - (placement.Top * 1.5 + 570 * 1.5) - 22 * 1.5) < 0.01;
             checks["appearance_presets"] = MainWindow.ResolveGlassAlpha("clear") == 0x48
                                              && MainWindow.ResolveGlassAlpha("readable") == 0x98
-                                             && MainWindow.ResolveRowHeight("compact") == 50
-                                             && MainWindow.ResolveRowHeight("comfortable") == 66;
+                                             && MainWindow.ResolveRowHeight("compact") == 40
+                                             && MainWindow.ResolveRowHeight("comfortable") == 50;
             checks["custom_hotkey_presets"] = MainWindow.ResolveHotkeyLabel("ctrl_b") == "Ctrl + B"
                                                 && MainWindow.ResolveHotkeyLabel("alt_space") == "Alt + Space"
                                                 && MainWindow.ResolveHotkeyLabel("invalid") is null;
@@ -92,6 +96,8 @@ public static class SelfTestRunner
                 var literalPage = await repository.GetClipsAsync("100%_安全", "all", null, 100);
                 checks["unicode_search"] = searchPage.TotalCount == 1 && sourcePage.TotalCount == 1;
                 checks["literal_wildcard_search"] = literalPage.TotalCount == 1;
+                var multiKeywordPage = await repository.GetClipsAsync("安全 中文", "all", null, 100);
+                checks["multi_keyword_search"] = multiKeywordPage.TotalCount == 1;
 
                 var duplicate = new ClipboardFormatData("UnicodeText", Encoding.UTF8.GetBytes("pagination item 229"));
                 var duplicateWrite = await repository.AddSnapshotAsync(
@@ -113,16 +119,23 @@ public static class SelfTestRunner
                 var testClipId = firstPage.Items[0].Id;
                 await repository.SetFavoriteAsync(testClipId, true);
                 checks["favorite_round_trip"] = await repository.IsFavoriteAsync(testClipId);
+                var pinClipId = firstPage.Items[1].Id;
+                await repository.SetPinnedAsync(pinClipId, true);
+                checks["pinned_round_trip"] = await repository.IsPinnedAsync(pinClipId)
+                                              && (await repository.GetClipsAsync("", "pinned", null, 100)).TotalCount == 1;
                 await repository.TrimAsync(100);
                 var trimmedPage = await repository.GetClipsAsync("", "all", null, 200);
-                checks["retention_and_favorite"] = trimmedPage.TotalCount == 101
-                                                    && trimmedPage.Items.Any(item => item.Id == testClipId && item.IsFavorite);
+                checks["retention_and_favorite"] = trimmedPage.TotalCount == 102
+                                                    && trimmedPage.Items.Any(item => item.Id == testClipId && item.IsFavorite)
+                                                    && trimmedPage.Items.Any(item => item.Id == pinClipId && item.IsPinned);
                 var removedUnfavorited = await repository.ClearUnfavoritedAsync();
-                var favoriteOnlyPage = await repository.GetClipsAsync("", "all", null, 200);
+                var remainingPage = await repository.GetClipsAsync("", "all", null, 200);
+                var pinnedOnlyPage = await repository.GetClipsAsync("", "pinned", null, 200);
                 checks["clear_unfavorited_preserves_favorite"] = removedUnfavorited == 100
-                                                                  && favoriteOnlyPage.TotalCount == 1
-                                                                  && favoriteOnlyPage.Items[0].Id == testClipId
-                                                                  && favoriteOnlyPage.Items[0].IsFavorite;
+                                                                  && remainingPage.TotalCount == 2
+                                                                  && remainingPage.Items.Any(item => item.Id == testClipId && item.IsFavorite)
+                                                                  && pinnedOnlyPage.TotalCount == 1
+                                                                  && pinnedOnlyPage.Items[0].Id == pinClipId;
                 var imageWrite = imageChecks.Snapshot is null
                     ? (ClipWriteResult?)null
                     : await repository.AddSnapshotAsync(imageChecks.Snapshot, 500);

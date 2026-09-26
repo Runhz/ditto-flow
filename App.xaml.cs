@@ -41,6 +41,7 @@ public partial class App : System.Windows.Application
             var outputPath = e.Args[renderPreviewIndex + 1];
             var showSettings = e.Args.Contains("--preview-settings", StringComparer.OrdinalIgnoreCase);
             var showCustomSettings = e.Args.Contains("--preview-custom", StringComparer.OrdinalIgnoreCase);
+            var showQuickLook = e.Args.Contains("--preview-quicklook", StringComparer.OrdinalIgnoreCase);
             var previewWindow = new MainWindow(keepVisibleForQa: true)
             {
                 Left = -20000,
@@ -54,7 +55,7 @@ public partial class App : System.Windows.Application
                 var exitCode = 0;
                 try
                 {
-                    await previewWindow.RenderPreviewAsync(outputPath, showSettings, showCustomSettings);
+                    await previewWindow.RenderPreviewAsync(outputPath, showSettings, showCustomSettings, showQuickLook);
                 }
                 catch (Exception exception)
                 {
@@ -74,9 +75,12 @@ public partial class App : System.Windows.Application
         _singleInstanceMutex = new Mutex(true, @"Local\DittoFlow.Singleton", out var isFirstInstance);
         _ownsMutex = isFirstInstance;
         _showEvent = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\DittoFlow.Show");
+        LogDebug($"OnStartup args: '{string.Join(" ", e.Args)}', isFirstInstance: {isFirstInstance}");
 
         if (!isFirstInstance)
         {
+            LogDebug("Second instance: signaling _showEvent and shutting down.");
+            NativeMethods.AllowSetForegroundWindow(NativeMethods.ASFW_ANY);
             _showEvent.Set();
             Shutdown();
             return;
@@ -90,7 +94,10 @@ public partial class App : System.Windows.Application
 
         _showRegistration = ThreadPool.RegisterWaitForSingleObject(
             _showEvent,
-            (_, _) => Dispatcher.Invoke(() => window.ShowPanel()),
+            (_, _) => {
+                LogDebug("_showRegistration event received, invoking window.ShowPanel()");
+                Dispatcher.Invoke(() => window.ShowPanel());
+            },
             null,
             Timeout.Infinite,
             false);
@@ -126,5 +133,14 @@ public partial class App : System.Windows.Application
             _singleInstanceMutex.Dispose();
         }
         base.OnExit(e);
+    }
+
+    internal static void LogDebug(string message)
+    {
+        try
+        {
+            File.AppendAllText(Path.Combine(Path.GetTempPath(), "ditto-flow-debug.log"), $"{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff} [{Environment.ProcessId}]: {message}\r\n");
+        }
+        catch { }
     }
 }

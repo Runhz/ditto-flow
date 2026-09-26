@@ -41,4 +41,43 @@ public static partial class TextTransforms
 
     [GeneratedRegex(@"\s+", RegexOptions.CultureInvariant)]
     private static partial Regex AllWhitespace();
+
+    public static bool IsJson(string value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return false;
+        var trimmed = value.Trim();
+        if ((trimmed.StartsWith('{') && trimmed.EndsWith('}')) || (trimmed.StartsWith('[') && trimmed.EndsWith(']')))
+        {
+            try
+            {
+                using var doc = System.Text.Json.JsonDocument.Parse(trimmed);
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+        return false;
+    }
+
+    public static string FormatJson(string value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return value;
+        try
+        {
+            using var doc = System.Text.Json.JsonDocument.Parse(value.Trim());
+            return System.Text.Json.JsonSerializer.Serialize(doc.RootElement, new System.Text.Json.JsonSerializerOptions
+            {
+                WriteIndented = true
+            });
+        }
+        catch
+        {
+            return value;
+        }
+    }
+
+    public static string MergeTexts(IEnumerable<string> items, string? separator = null) =>
+        string.Join(separator ?? $"{Environment.NewLine}{Environment.NewLine}", items.Where(s => !string.IsNullOrEmpty(s)));
 }

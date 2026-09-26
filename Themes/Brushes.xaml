@@ -1,0 +1,48 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+
+    <!-- 极简主义现代纯色与表面画刷 (Fluent 2 / Linear 风格，彻底告别半透明混浊毛玻璃) -->
+    <SolidColorBrush x:Key="WindowBrush" Color="#FFFFFF"/>
+    <SolidColorBrush x:Key="SurfaceBrush" Color="#F8FAFC"/>
+    <SolidColorBrush x:Key="SurfaceRaisedBrush" Color="#FFFFFF"/>
+    <SolidColorBrush x:Key="BorderBrush" Color="#E2E8F0"/>
+    
+    <!-- 主窗口外壳与边框 (干净明澈，与右键菜单极简质感完全统一) -->
+    <SolidColorBrush x:Key="GlassChromeBrush" Color="#FFFFFF"/>
+    <SolidColorBrush x:Key="GlassControlBrush" Color="#F8FAFC"/>
+    <SolidColorBrush x:Key="GlassControlHoverBrush" Color="#F1F5F9"/>
+    <SolidColorBrush x:Key="GlassControlActiveBrush" Color="#E2E8F0"/>
+    <SolidColorBrush x:Key="GlassLineBrush" Color="#E2E8F0"/>
+    <SolidColorBrush x:Key="GlassLineSubtleBrush" Color="#F1F5F9"/>
+    <SolidColorBrush x:Key="GlassLineDarkBrush" Color="#CBD5E1"/>
+    
+    <!-- 列表面板与卡片底色 -->
+    <SolidColorBrush x:Key="ContentBrush" Color="#FFFFFF"/>
+    <SolidColorBrush x:Key="CardBackgroundBrush" Color="#FFFFFF"/>
+    <SolidColorBrush x:Key="CardBorderBrush" Color="#E2E8F0"/>
+    <SolidColorBrush x:Key="CardHoverBrush" Color="#F8FAFC"/>
+    <SolidColorBrush x:Key="SubtleSeparatorBrush" Color="#F1F5F9"/>
+
+    <!-- 文字排版层次画刷 (高对比、清晰易读) -->
+    <SolidColorBrush x:Key="TextPrimaryBrush" Color="#0F172A"/>
+    <SolidColorBrush x:Key="TextSecondaryBrush" Color="#475569"/>
+    <SolidColorBrush x:Key="TextTertiaryBrush" Color="#94A3B8"/>
+    <SolidColorBrush x:Key="TextPlaceholderBrush" Color="#94A3B8"/>
+    
+    <!-- 交互与强调色画刷 (清爽利落的现代科技蓝) -->
+    <SolidColorBrush x:Key="AccentBrush" Color="#2563EB"/>
+    <SolidColorBrush x:Key="AccentHoverBrush" Color="#1D4ED8"/>
+    <SolidColorBrush x:Key="AccentPressedBrush" Color="#1E40AF"/>
+    <SolidColorBrush x:Key="AccentGlowBrush" Color="#202563EB"/>
+    <SolidColorBrush x:Key="AmberBrush" Color="#F59E0B"/>
+    <SolidColorBrush x:Key="DangerBrush" Color="#EF4444"/>
+    <SolidColorBrush x:Key="DangerHoverBrush" Color="#DC2626"/>
+    <SolidColorBrush x:Key="SuccessBrush" Color="#10B981"/>
+
+    <!-- 列表项与交互表面画刷 (轻盈胶囊反馈) -->
+    <SolidColorBrush x:Key="ItemHoverBrush" Color="#F8FAFC"/>
+    <SolidColorBrush x:Key="ItemSelectedBrush" Color="#EFF6FF"/>
+    <SolidColorBrush x:Key="ItemIndicatorBrush" Color="#2563EB"/>
+    <SolidColorBrush x:Key="ControlInactiveTrackBrush" Color="#E2E8F0"/>
+    
+</ResourceDictionary>
