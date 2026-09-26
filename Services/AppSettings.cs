@@ -13,6 +13,12 @@ public sealed class AppSettings
         set => Registry.SetValue(FlowRegistryPath, "HistoryLimit", Math.Clamp(value, 100, 100000), RegistryValueKind.DWord);
     }
 
+    public string ThemeMode
+    {
+        get => ReadChoice("ThemeMode", "auto", "auto", "light", "dark");
+        set => WriteString("ThemeMode", NormalizeChoice(value, "auto", "auto", "light", "dark"));
+    }
+
     public string AccentTheme
     {
         get => ReadChoice("AccentTheme", "blue", "blue", "mint", "purple", "orange");

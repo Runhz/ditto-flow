@@ -100,6 +100,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         InitializeComponent();
         DataContext = this;
         ApplyAppearanceSettings();
+        InitializeThemeTimer();
         SynchronizeSettingsControls();
         _settingsControlsReady = true;
     }
@@ -121,6 +122,18 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         get => _settings.StartWithWindows;
         set { if (_settings.StartWithWindows == value) return; _settings.StartWithWindows = value; OnPropertyChanged(); }
     }
+    public string ThemeTooltip => _settings.ThemeMode switch
+    {
+        "light" => "当前：浅色模式 (点击切换为夜间深色)",
+        "dark" => "当前：夜间深色模式 (点击切换为自动模式)",
+        _ => $"当前：自动模式 ({(_isDarkModeApplied ? "夜间深色" : "日间浅色")} · 随19:00~07:00/系统自适应)"
+    };
+    public string ThemeIconGlyph => _settings.ThemeMode switch
+    {
+        "light" => "\uE706",
+        "dark" => "\uE708",
+        _ => "\uE774"
+    };
     public string RecordingText => _monitor.IsPaused ? "已暂停记录" : "暂停记录";
     public string RecordingIcon => _monitor.IsPaused ? "\uE768" : "\uE83D";
     public System.Windows.Media.Brush RecordingColor => _monitor.IsPaused
@@ -195,6 +208,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             _previousForegroundCapturedAt = DateTimeOffset.UtcNow;
         }
         _lastShownAt = DateTimeOffset.UtcNow;
+        CheckAutoTheme();
         PositionBottomCenter();
         App.LogDebug($"ShowPanel: Left={Left}, Top={Top}, Width={ActualWidth}, Height={ActualHeight}, Topmost={Topmost}, IsVisible={IsVisible}");
         Topmost = true;
@@ -483,20 +497,28 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     {
         var fade = new System.Windows.Media.Animation.DoubleAnimation
         {
-            From = 0.35,
+            From = 0.20,
             To = 1.0,
             Duration = TimeSpan.FromMilliseconds(220),
             EasingFunction = new System.Windows.Media.Animation.CubicEase { EasingMode = System.Windows.Media.Animation.EasingMode.EaseOut }
         };
         var slide = new System.Windows.Media.Animation.DoubleAnimation
         {
-            From = 10.0,
+            From = 8.0,
             To = 0.0,
+            Duration = TimeSpan.FromMilliseconds(240),
+            EasingFunction = new System.Windows.Media.Animation.QuarticEase { EasingMode = System.Windows.Media.Animation.EasingMode.EaseOut }
+        };
+        var scale = new System.Windows.Media.Animation.DoubleAnimation
+        {
+            From = 0.985,
+            To = 1.0,
             Duration = TimeSpan.FromMilliseconds(240),
             EasingFunction = new System.Windows.Media.Animation.CubicEase { EasingMode = System.Windows.Media.Animation.EasingMode.EaseOut }
         };
         ClipList.BeginAnimation(UIElement.OpacityProperty, fade);
         ClipListTranslate.BeginAnimation(TranslateTransform.YProperty, slide);
+        ClipListScale.BeginAnimation(ScaleTransform.ScaleYProperty, scale);
     }
 
     private async void PasteButton_Click(object sender, RoutedEventArgs e)
@@ -1295,12 +1317,34 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         _settings.AccentTheme = Convert.ToString(item.Tag) ?? "blue";
         ApplyAppearanceSettings();
     }
-    private void GlassStrength_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    private void ThemeMode_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (_suppressSettingsChange || sender is not ComboBox { IsLoaded: true, SelectedItem: ComboBoxItem item }) return;
-        _settings.GlassStrength = Convert.ToString(item.Tag) ?? "balanced";
+        _settings.ThemeMode = Convert.ToString(item.Tag) ?? "auto";
         ApplyAppearanceSettings();
     }
+
+    private void ThemeToggleButton_Click(object sender, RoutedEventArgs e)
+    {
+        switch (_settings.ThemeMode)
+        {
+            case "auto":
+                _settings.ThemeMode = "light";
+                ShowToast("已切换为：浅色模式 ☀️", "\uE706");
+                break;
+            case "light":
+                _settings.ThemeMode = "dark";
+                ShowToast("已切换为：夜间深色模式 🌙", "\uE708");
+                break;
+            default:
+                _settings.ThemeMode = "auto";
+                ShowToast("已切换为：自动模式 🌐 (按时区日夜/系统设置自适应)", "\uE774");
+                break;
+        }
+        ApplyAppearanceSettings();
+        SynchronizeSettingsControls();
+    }
+
     private void ListDensity_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (_suppressSettingsChange || sender is not ComboBox { IsLoaded: true, SelectedItem: ComboBoxItem item }) return;
@@ -1325,7 +1369,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     private void ResetCustomSettingsButton_Click(object sender, RoutedEventArgs e)
     {
         _settings.AccentTheme = "blue";
-        _settings.GlassStrength = "balanced";
+        _settings.ThemeMode = "auto";
         _settings.ListDensity = "standard";
         _settings.ExcludedApps = string.Empty;
         ExcludedAppsBox.Text = string.Empty;
@@ -1491,19 +1535,167 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         return false;
     }
 
+    private bool _isDarkModeApplied;
+    private DispatcherTimer? _themeAutoCheckTimer;
+
+    private void InitializeThemeTimer()
+    {
+        _themeAutoCheckTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(60) };
+        _themeAutoCheckTimer.Tick += (_, _) => CheckAutoTheme();
+        _themeAutoCheckTimer.Start();
+    }
+
+    private void CheckAutoTheme()
+    {
+        if (string.Equals(_settings.ThemeMode, "auto", StringComparison.OrdinalIgnoreCase))
+        {
+            bool targetDark = ShouldBeDarkMode("auto");
+            if (targetDark != _isDarkModeApplied)
+            {
+                ApplyAppearanceSettings();
+            }
+        }
+    }
+
     private void ApplyAppearanceSettings()
     {
-        var accent = _settings.AccentTheme switch
+        bool isDark = ShouldBeDarkMode(_settings.ThemeMode);
+        _isDarkModeApplied = isDark;
+
+        var accentHex = (_settings.AccentTheme, isDark) switch
         {
-            "mint" => (MediaColor)MediaColorConverter.ConvertFromString("#10B981"),
-            "purple" => (MediaColor)MediaColorConverter.ConvertFromString("#8B5CF6"),
-            "orange" => (MediaColor)MediaColorConverter.ConvertFromString("#F59E0B"),
-            _ => (MediaColor)MediaColorConverter.ConvertFromString("#2563EB")
+            ("mint", true) => "#34D399",
+            ("mint", false) => "#10B981",
+            ("purple", true) => "#A78BFA",
+            ("purple", false) => "#8B5CF6",
+            ("orange", true) => "#FBBF24",
+            ("orange", false) => "#F59E0B",
+            (_, true) => "#3B82F6",
+            (_, false) => "#2563EB"
         };
-        System.Windows.Application.Current.Resources["AccentBrush"] = new SolidColorBrush(accent);
-        RootGlass.Background = new SolidColorBrush(MediaColor.FromRgb(0xFF, 0xFF, 0xFF));
+        var accentHoverHex = (_settings.AccentTheme, isDark) switch
+        {
+            ("mint", true) => "#6EE7B7",
+            ("mint", false) => "#059669",
+            ("purple", true) => "#C4B5FD",
+            ("purple", false) => "#7C3AED",
+            ("orange", true) => "#FCD34D",
+            ("orange", false) => "#D97706",
+            (_, true) => "#60A5FA",
+            (_, false) => "#1D4ED8"
+        };
+        var accentPressedHex = (_settings.AccentTheme, isDark) switch
+        {
+            ("mint", _) => "#047857",
+            ("purple", _) => "#6D28D9",
+            ("orange", _) => "#B45309",
+            (_, _) => "#1E40AF"
+        };
+
+        SetResourceColor("AccentBrush", accentHex);
+        SetResourceColor("AccentHoverBrush", accentHoverHex);
+        SetResourceColor("AccentPressedBrush", accentPressedHex);
+
+        if (isDark)
+        {
+            // Dark Midnight Slate palette (Linear / Raycast)
+            SetResourceColor("WindowBrush", "#0F172A");
+            SetResourceColor("SurfaceBrush", "#1E293B");
+            SetResourceColor("SurfaceRaisedBrush", "#1E293B");
+            SetResourceColor("BorderBrush", "#334155");
+            SetResourceColor("GlassChromeBrush", "#0F172A");
+            SetResourceColor("GlassControlBrush", "#1E293B");
+            SetResourceColor("GlassControlHoverBrush", "#334155");
+            SetResourceColor("GlassControlActiveBrush", "#475569");
+            SetResourceColor("GlassLineBrush", "#334155");
+            SetResourceColor("GlassLineSubtleBrush", "#1E293B");
+            SetResourceColor("GlassLineDarkBrush", "#475569");
+            SetResourceColor("ContentBrush", "#1E293B");
+            SetResourceColor("CardBackgroundBrush", "#1E293B");
+            SetResourceColor("CardBorderBrush", "#334155");
+            SetResourceColor("CardHoverBrush", "#283548");
+            SetResourceColor("SubtleSeparatorBrush", "#334155");
+            SetResourceColor("TextPrimaryBrush", "#F8FAFC");
+            SetResourceColor("TextSecondaryBrush", "#94A3B8");
+            SetResourceColor("TextTertiaryBrush", "#64748B");
+            SetResourceColor("TextPlaceholderBrush", "#64748B");
+            SetResourceColor("ItemHoverBrush", "#1E293B");
+            SetResourceColor("ItemSelectedBrush", "#1E3A5F");
+            SetResourceColor("ItemIndicatorBrush", accentHex);
+            SetResourceColor("ControlInactiveTrackBrush", "#334155");
+            RootGlass.Background = new SolidColorBrush((MediaColor)MediaColorConverter.ConvertFromString("#0F172A"));
+        }
+        else
+        {
+            // Light Minimalist palette (Pure Clean White)
+            SetResourceColor("WindowBrush", "#FFFFFF");
+            SetResourceColor("SurfaceBrush", "#F8FAFC");
+            SetResourceColor("SurfaceRaisedBrush", "#FFFFFF");
+            SetResourceColor("BorderBrush", "#E2E8F0");
+            SetResourceColor("GlassChromeBrush", "#FFFFFF");
+            SetResourceColor("GlassControlBrush", "#F8FAFC");
+            SetResourceColor("GlassControlHoverBrush", "#F1F5F9");
+            SetResourceColor("GlassControlActiveBrush", "#E2E8F0");
+            SetResourceColor("GlassLineBrush", "#E2E8F0");
+            SetResourceColor("GlassLineSubtleBrush", "#F1F5F9");
+            SetResourceColor("GlassLineDarkBrush", "#CBD5E1");
+            SetResourceColor("ContentBrush", "#FFFFFF");
+            SetResourceColor("CardBackgroundBrush", "#FFFFFF");
+            SetResourceColor("CardBorderBrush", "#E2E8F0");
+            SetResourceColor("CardHoverBrush", "#F8FAFC");
+            SetResourceColor("SubtleSeparatorBrush", "#F1F5F9");
+            SetResourceColor("TextPrimaryBrush", "#0F172A");
+            SetResourceColor("TextSecondaryBrush", "#475569");
+            SetResourceColor("TextTertiaryBrush", "#94A3B8");
+            SetResourceColor("TextPlaceholderBrush", "#94A3B8");
+            SetResourceColor("ItemHoverBrush", "#F8FAFC");
+            SetResourceColor("ItemSelectedBrush", "#EFF6FF");
+            SetResourceColor("ItemIndicatorBrush", accentHex);
+            SetResourceColor("ControlInactiveTrackBrush", "#E2E8F0");
+            RootGlass.Background = new SolidColorBrush((MediaColor)MediaColorConverter.ConvertFromString("#FFFFFF"));
+        }
+
         RowHeight = ResolveRowHeight(_settings.ListDensity);
         OnPropertyChanged(nameof(RecordingColor));
+        OnPropertyChanged(nameof(ThemeTooltip));
+        OnPropertyChanged(nameof(ThemeIconGlyph));
+    }
+
+    private static void SetResourceColor(string key, string hex)
+    {
+        var color = (MediaColor)MediaColorConverter.ConvertFromString(hex);
+        if (System.Windows.Application.Current.Resources[key] is SolidColorBrush brush && !brush.IsFrozen)
+        {
+            brush.Color = color;
+        }
+        else
+        {
+            System.Windows.Application.Current.Resources[key] = new SolidColorBrush(color);
+        }
+    }
+
+    internal static bool ShouldBeDarkMode(string mode)
+    {
+        if (string.Equals(mode, "dark", StringComparison.OrdinalIgnoreCase)) return true;
+        if (string.Equals(mode, "light", StringComparison.OrdinalIgnoreCase)) return false;
+
+        // Auto mode: Check local time in system timezone
+        var hour = DateTime.Now.Hour;
+        bool isNightTime = hour >= 19 || hour < 7; // 19:00 - 06:59 is night in user's timezone
+        bool osDarkMode = IsWindowsInDarkMode();
+        return isNightTime || osDarkMode;
+    }
+
+    internal static bool IsWindowsInDarkMode()
+    {
+        try
+        {
+            using var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");
+            var val = key?.GetValue("AppsUseLightTheme");
+            if (val is int intVal) return intVal == 0;
+        }
+        catch { }
+        return false;
     }
 
     internal static byte ResolveGlassAlpha(string strength) => strength switch
@@ -1528,7 +1720,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         try
         {
             SelectComboItem(AccentThemeBox, _settings.AccentTheme);
-            SelectComboItem(GlassStrengthBox, _settings.GlassStrength);
+            SelectComboItem(ThemeModeBox, _settings.ThemeMode);
             SelectComboItem(ListDensityBox, _settings.ListDensity);
             SelectComboItem(HotkeyBox, _activeHotkeyId ?? _settings.Hotkey);
             ExcludedAppsBox.Text = _settings.ExcludedApps;

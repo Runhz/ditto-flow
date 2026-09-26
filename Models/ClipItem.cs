@@ -49,12 +49,15 @@ public sealed class ClipItem : INotifyPropertyChanged
             _isPinned = value;
             OnPropertyChanged();
             OnPropertyChanged(nameof(PinColor));
+            OnPropertyChanged(nameof(PinGlyph));
             OnPropertyChanged(nameof(PinVisibility));
             OnPropertyChanged(nameof(PinTooltip));
         }
     }
 
-    public string PinTooltip => _isPinned ? "取消常用置顶" : "设为常用短语置顶";
+    public string PinGlyph => _isPinned ? "\uE840" : "\uE718";
+
+    public string PinTooltip => _isPinned ? "取消常用置顶" : "设为常用短语置顶 (📌)";
 
     public string SourceApp { get; set; } = "Ditto 历史";
 
@@ -194,7 +197,7 @@ public sealed class ClipItem : INotifyPropertyChanged
 
     public System.Windows.Media.Brush PinColor => _isPinned
         ? System.Windows.Application.Current.Resources["AccentBrush"] as System.Windows.Media.Brush ?? System.Windows.Media.Brushes.DodgerBlue
-        : System.Windows.Media.Brushes.Transparent;
+        : System.Windows.Application.Current.Resources["TextSecondaryBrush"] as System.Windows.Media.Brush ?? System.Windows.Media.Brushes.SlateGray;
 
     public System.Windows.Visibility PinVisibility => _isPinned ? System.Windows.Visibility.Visible : System.Windows.Visibility.Collapsed;
 

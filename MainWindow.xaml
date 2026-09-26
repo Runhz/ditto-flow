@@ -76,9 +76,9 @@
         </ContextMenu>
     </Window.Resources>
 
-    <!-- 主窗口极简白底外壳 (纯粹利落、高对比度排版，与右键菜单极简风格完全统一) -->
-    <Border x:Name="RootGlass" Background="#FFFFFF"
-            BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" CornerRadius="10" ClipToBounds="True"
+    <!-- 主窗口极简外壳 (支持深浅色与时区自动夜间模式) -->
+    <Border x:Name="RootGlass" Background="{DynamicResource WindowBrush}"
+            BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="10" ClipToBounds="True"
             RenderTransformOrigin="0.5,0.5">
         <Border.RenderTransform>
             <TransformGroup>
@@ -103,12 +103,12 @@
             <Border Grid.Row="0" x:Name="SearchBarBorder" Height="36" BorderThickness="1" CornerRadius="8" Margin="0,0,0,8" VerticalAlignment="Top">
                 <Border.Style>
                     <Style TargetType="Border">
-                        <Setter Property="Background" Value="{StaticResource SurfaceBrush}"/>
-                        <Setter Property="BorderBrush" Value="{StaticResource BorderBrush}"/>
+                        <Setter Property="Background" Value="{DynamicResource SurfaceBrush}"/>
+                        <Setter Property="BorderBrush" Value="{DynamicResource BorderBrush}"/>
                         <Style.Triggers>
                             <Trigger Property="IsKeyboardFocusWithin" Value="True">
                                 <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}"/>
-                                <Setter Property="Background" Value="#FFFFFF"/>
+                                <Setter Property="Background" Value="{DynamicResource CardBackgroundBrush}"/>
                             </Trigger>
                         </Style.Triggers>
                     </Style>
@@ -164,7 +164,7 @@
             </Grid>
 
             <!-- 4. 历史记录列表主卡片与现代极简滚动条 (同时舒适容纳 8~9 项，高密度无噪点排版) -->
-            <Border Grid.Row="3" Background="#FFFFFF" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" CornerRadius="8" ClipToBounds="True">
+            <Border Grid.Row="3" Background="{DynamicResource CardBackgroundBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="8" ClipToBounds="True">
                 <Grid>
                     <ListView x:Name="ClipList" ItemsSource="{Binding Items}" SelectedItem="{Binding SelectedItem}"
                               SelectionMode="Extended"
@@ -184,7 +184,10 @@
                               SelectionChanged="ClipList_SelectionChanged" MouseDoubleClick="ClipList_MouseDoubleClick"
                               RenderTransformOrigin="0.5,0">
                         <ListView.RenderTransform>
-                            <TranslateTransform x:Name="ClipListTranslate" Y="0"/>
+                            <TransformGroup>
+                                <TranslateTransform x:Name="ClipListTranslate" Y="0"/>
+                                <ScaleTransform x:Name="ClipListScale" ScaleX="1.0" ScaleY="1.0"/>
+                            </TransformGroup>
                         </ListView.RenderTransform>
                         <ListView.Resources>
                             <Style TargetType="{x:Type ScrollBar}" BasedOn="{StaticResource FluentScrollBar}"/>
@@ -257,7 +260,7 @@
                                         <Button Style="{StaticResource RoundIconButton}" Width="26" Height="26" Margin="0,0,3,0"
                                                 ToolTip="{Binding PinTooltip}" AutomationProperties.Name="常用置顶"
                                                 Click="PinClipButton_Click">
-                                            <TextBlock Style="{StaticResource IconText}" Text="&#xE718;" FontSize="10.5" Foreground="{Binding PinColor}"/>
+                                            <TextBlock Style="{StaticResource IconText}" Text="{Binding PinGlyph}" FontSize="11" Foreground="{Binding PinColor}"/>
                                         </Button>
                                         <Button Style="{StaticResource RoundIconButton}" Width="26" Height="26" Margin="0,0,3,0"
                                                 ToolTip="纯文本粘贴 · Ctrl+Enter" AutomationProperties.Name="纯文本粘贴"
@@ -304,7 +307,7 @@
                     </ListView>
 
                     <!-- 命令面板 (输入 > 时展开) -->
-                    <Border x:Name="CommandPanel" Visibility="Collapsed" Background="#FFFFFF" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" CornerRadius="8">
+                    <Border x:Name="CommandPanel" Visibility="Collapsed" Background="{DynamicResource CardBackgroundBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="8">
                         <Border.RenderTransform>
                             <TranslateTransform x:Name="CommandPanelTranslate" Y="0"/>
                         </Border.RenderTransform>
@@ -367,17 +370,23 @@
                     </Border>
                 </StackPanel>
 
-                <!-- 设置按钮 -->
-                <Button Style="{StaticResource RoundIconButton}" Width="28" Height="28" HorizontalAlignment="Right" ToolTip="打开设置"
-                        AutomationProperties.Name="设置" Click="SettingsButton_Click">
-                    <TextBlock Style="{StaticResource IconText}" Text="&#xE713;" FontSize="13" Foreground="{StaticResource TextSecondaryBrush}"/>
-                </Button>
+                <!-- 右侧操作栏：主题切换与设置按钮 -->
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+                    <Button x:Name="ThemeToggleButton" Style="{StaticResource RoundIconButton}" Width="28" Height="28" Margin="0,0,5,0"
+                            ToolTip="{Binding ThemeTooltip}" AutomationProperties.Name="切换主题模式" Click="ThemeToggleButton_Click">
+                        <TextBlock Style="{StaticResource IconText}" Text="{Binding ThemeIconGlyph}" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}"/>
+                    </Button>
+                    <Button Style="{StaticResource RoundIconButton}" Width="28" Height="28" ToolTip="打开设置"
+                            AutomationProperties.Name="设置" Click="SettingsButton_Click">
+                        <TextBlock Style="{StaticResource IconText}" Text="&#xE713;" FontSize="13" Foreground="{DynamicResource TextSecondaryBrush}"/>
+                    </Button>
+                </StackPanel>
             </Grid>
 
-            <!-- 6. 设置浮层弹窗 (Settings Modal & Sheet - 极简纯白卡片) -->
+            <!-- 6. 设置浮层弹窗 (Settings Modal & Sheet - 极简卡片) -->
             <Border x:Name="SettingsPanel" Grid.RowSpan="5" Visibility="Collapsed" Background="#400F172A" CornerRadius="0">
                 <Border x:Name="SettingsSheet" Width="440" Height="430" HorizontalAlignment="Center" VerticalAlignment="Center"
-                        Background="#FFFFFF" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" CornerRadius="12" Padding="18"
+                        Background="{DynamicResource WindowBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="12" Padding="18"
                         RenderTransformOrigin="0.5,0.5">
                     <Border.RenderTransform>
                         <TransformGroup>
@@ -572,17 +581,17 @@
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="36"/>
                                             <ColumnDefinition Width="*"/>
-                                            <ColumnDefinition Width="120"/>
+                                            <ColumnDefinition Width="150"/>
                                         </Grid.ColumnDefinitions>
-                                        <Border Grid.Column="0" Width="26" Height="26" CornerRadius="6" Background="#FFFFFF" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" HorizontalAlignment="Left" VerticalAlignment="Center">
-                                            <TextBlock Style="{StaticResource IconText}" Text="&#xE7B5;" Foreground="{StaticResource TextSecondaryBrush}" FontSize="11"/>
+                                        <Border Grid.Column="0" Width="26" Height="26" CornerRadius="6" Background="{DynamicResource CardBackgroundBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" HorizontalAlignment="Left" VerticalAlignment="Center">
+                                            <TextBlock Style="{StaticResource IconText}" Text="&#xE708;" Foreground="{DynamicResource TextSecondaryBrush}" FontSize="11"/>
                                         </Border>
-                                        <TextBlock Grid.Column="1" Text="风格主题" Foreground="{StaticResource TextPrimaryBrush}" FontWeight="Medium" FontSize="10.5" VerticalAlignment="Center"/>
-                                        <ComboBox x:Name="GlassStrengthBox" Grid.Column="2" Style="{StaticResource SettingsComboBox}" Height="28"
-                                                  AutomationProperties.Name="玻璃强度" SelectionChanged="GlassStrength_SelectionChanged">
-                                            <ComboBoxItem Content="极简纯白" Tag="clear"/>
-                                            <ComboBoxItem Content="现代标准" Tag="balanced"/>
-                                            <ComboBoxItem Content="高对比度" Tag="readable"/>
+                                        <TextBlock Grid.Column="1" Text="夜间深色模式" Foreground="{DynamicResource TextPrimaryBrush}" FontWeight="Medium" FontSize="10.5" VerticalAlignment="Center"/>
+                                        <ComboBox x:Name="ThemeModeBox" Grid.Column="2" Style="{StaticResource SettingsComboBox}" Height="28"
+                                                  AutomationProperties.Name="夜间深色模式" SelectionChanged="ThemeMode_SelectionChanged">
+                                            <ComboBoxItem Content="自动 (随日夜/时区)" Tag="auto"/>
+                                            <ComboBoxItem Content="浅色模式" Tag="light"/>
+                                            <ComboBoxItem Content="深色夜间模式" Tag="dark"/>
                                         </ComboBox>
                                     </Grid>
 
@@ -691,10 +700,10 @@
                 </Border>
             </Border>
 
-            <!-- 7. 独立高颜值 QuickLook 预览与分词面板 (Preview Modal & Smart Tokenizer Sheet - 极简纯白卡片) -->
+            <!-- 7. 独立高颜值 QuickLook 预览与分词面板 (Preview Modal & Smart Tokenizer Sheet - 极简卡片) -->
             <Border x:Name="PreviewPanel" Grid.RowSpan="5" Visibility="Collapsed" Background="#400F172A" CornerRadius="0">
                 <Border x:Name="PreviewSheet" Width="560" Height="460" HorizontalAlignment="Center" VerticalAlignment="Center"
-                        Background="#FFFFFF" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" CornerRadius="12" Padding="18"
+                        Background="{DynamicResource WindowBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="12" Padding="18"
                         RenderTransformOrigin="0.5,0.5">
                     <Border.RenderTransform>
                         <TransformGroup>
