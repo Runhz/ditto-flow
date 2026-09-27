@@ -264,6 +264,23 @@ public sealed class ClipboardWriter
         return await SetClipboardAsync(() => System.Windows.Clipboard.SetDataObject(dataObject, true));
     }
 
+    public async Task PasteFilesAsync(IEnumerable<string> filePaths, IntPtr targetWindow)
+    {
+        var sc = new System.Collections.Specialized.StringCollection();
+        foreach (var f in filePaths)
+        {
+            if (File.Exists(f) || Directory.Exists(f)) sc.Add(f);
+        }
+        if (sc.Count == 0) return;
+        var dataObject = new DataObject();
+        dataObject.SetData(InternalClipboardMarker, "1");
+        dataObject.SetFileDropList(sc);
+        dataObject.SetText(string.Join(Environment.NewLine, sc.Cast<string>()), TextDataFormat.UnicodeText);
+        if (!await SetClipboardAsync(() => System.Windows.Clipboard.SetDataObject(dataObject, true))) return;
+        if (!await ActivateTargetAsync(targetWindow, 220)) return;
+        SendControlV();
+    }
+
     private static async Task<bool> ActivateTargetAsync(IntPtr targetWindow, int firstDelayMilliseconds = 120)
     {
         if (targetWindow == IntPtr.Zero) return false;

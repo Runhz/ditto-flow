@@ -177,6 +177,7 @@
                               VirtualizingPanel.CacheLengthUnit="Page"
                               ContextMenu="{StaticResource SharedClipContextMenu}"
                               PreviewMouseLeftButtonDown="ClipList_PreviewMouseLeftButtonDown"
+                              PreviewMouseLeftButtonUp="ClipList_PreviewMouseLeftButtonUp"
                               PreviewMouseMove="ClipList_PreviewMouseMove"
                               PreviewMouseRightButtonDown="ClipList_PreviewMouseRightButtonDown"
                               PreviewMouseWheel="ClipList_PreviewMouseWheel"

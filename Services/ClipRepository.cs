@@ -222,6 +222,24 @@ public sealed class ClipRepository
             : null;
     }
 
+    public ClipboardFormatData? GetImageData(long clipId)
+    {
+        using var connection = new SqliteConnection(_connectionString);
+        connection.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = """
+            SELECT format, data FROM clip_formats
+            WHERE clip_id = $id AND format IN ('PNG', 'Bitmap', 'CF_DIB')
+            ORDER BY CASE format WHEN 'PNG' THEN 0 WHEN 'Bitmap' THEN 1 ELSE 2 END
+            LIMIT 1;
+            """;
+        command.Parameters.AddWithValue("$id", clipId);
+        using var reader = command.ExecuteReader();
+        return reader.Read()
+            ? new ClipboardFormatData(reader.GetString(0), (byte[])reader[1])
+            : null;
+    }
+
     public async Task SetFavoriteAsync(long clipId, bool isFavorite)
     {
         await using var connection = new SqliteConnection(_connectionString);

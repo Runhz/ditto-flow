@@ -529,13 +529,25 @@ public partial class MainWindow : Window, INotifyPropertyChanged
 
     private async void PasteButton_Click(object sender, RoutedEventArgs e)
     {
-        if (sender is Button { DataContext: ClipItem item }) SelectedItem = item;
+        if (sender is Button { DataContext: ClipItem item })
+        {
+            if (!ClipList.SelectedItems.Contains(item))
+            {
+                SelectedItem = item;
+            }
+        }
         await PasteSelectedAsync();
     }
     private async void PasteSelectedMenu_Click(object sender, RoutedEventArgs e) => await PasteSelectedAsync();
     private async void PastePlainTextButton_Click(object sender, RoutedEventArgs e)
     {
-        if (sender is Button { DataContext: ClipItem item }) SelectedItem = item;
+        if (sender is Button { DataContext: ClipItem item })
+        {
+            if (!ClipList.SelectedItems.Contains(item))
+            {
+                SelectedItem = item;
+            }
+        }
         await PastePlainTextAsync();
     }
     private async void PastePlainTextMenu_Click(object sender, RoutedEventArgs e) => await PastePlainTextAsync();
@@ -545,7 +557,58 @@ public partial class MainWindow : Window, INotifyPropertyChanged
 
     private async Task PasteSelectedAsync()
     {
-        var selected = SelectedItem;
+        var selectedItems = ClipList.SelectedItems.Cast<ClipItem>().ToList();
+        if (selectedItems.Count > 1)
+        {
+            // Maintain visual display order (from top to bottom as shown in list)
+            var ordered = Items.Where(it => selectedItems.Contains(it)).ToList();
+            if (ordered.Count == 0) ordered = selectedItems;
+
+            HidePanel();
+            try
+            {
+                // Check if all selected items are files
+                var fileItems = ordered.Where(it => it.Kind == ClipKind.File).ToList();
+                if (fileItems.Count == ordered.Count)
+                {
+                    var filePaths = new List<string>();
+                    foreach (var f in fileItems)
+                    {
+                        var formats = await _repository.GetFormatsAsync(f.Id);
+                        var ff = formats.FirstOrDefault(fmt => fmt.Format == System.Windows.DataFormats.FileDrop);
+                        if (ff is not null)
+                        {
+                            var files = System.Text.Json.JsonSerializer.Deserialize<string[]>(ff.Data) ?? [];
+                            filePaths.AddRange(files.Where(File.Exists));
+                        }
+                        else if (File.Exists(f.Text) || Directory.Exists(f.Text))
+                        {
+                            filePaths.Add(f.Text);
+                        }
+                    }
+                    if (filePaths.Count > 0)
+                    {
+                        await _writer.PasteFilesAsync(filePaths, _previousForeground);
+                        return;
+                    }
+                }
+
+                // Default: merge texts together (newline separated)
+                var texts = ordered.Select(x => x.Text).Where(t => !string.IsNullOrEmpty(t)).ToList();
+                if (texts.Count > 0)
+                {
+                    var merged = string.Join(Environment.NewLine, texts);
+                    await _writer.PasteTextAsync(merged, _previousForeground);
+                }
+            }
+            catch (Exception exception)
+            {
+                Debug.WriteLine(exception);
+            }
+            return;
+        }
+
+        var selected = SelectedItem ?? selectedItems.FirstOrDefault();
         if (selected is null) return;
         HidePanel();
         try { await _writer.PasteClipAsync(selected.Id, _previousForeground); }
@@ -628,34 +691,81 @@ public partial class MainWindow : Window, INotifyPropertyChanged
 
     private System.Windows.Point _dragStartPoint;
     private bool _isDragging;
+    private bool _dragPendingOnSelectedItem;
+    private ListViewItem? _dragPendingItem;
+    private ModifierKeys _dragPendingModifier;
 
     private void ClipList_PreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
     {
         _dragStartPoint = e.GetPosition(null);
+        _dragPendingOnSelectedItem = false;
+        _dragPendingItem = null;
+
+        if (e.OriginalSource is DependencyObject source &&
+            ItemsControl.ContainerFromElement(ClipList, source) is ListViewItem item &&
+            item.IsSelected)
+        {
+            // 如果点击的是已经选中的条目，拦截默认按下取消选择的行为，以等待后续可能的拖拽
+            _dragPendingOnSelectedItem = true;
+            _dragPendingItem = item;
+            _dragPendingModifier = Keyboard.Modifiers;
+            e.Handled = true;
+        }
     }
 
-    private async void ClipList_PreviewMouseMove(object sender, System.Windows.Input.MouseEventArgs e)
+    private void ClipList_PreviewMouseLeftButtonUp(object sender, MouseButtonEventArgs e)
+    {
+        if (_dragPendingOnSelectedItem && _dragPendingItem is not null)
+        {
+            var item = _dragPendingItem;
+            _dragPendingOnSelectedItem = false;
+            _dragPendingItem = null;
+
+            if (_dragPendingModifier.HasFlag(ModifierKeys.Control))
+            {
+                // Ctrl+点击未发生拖拽：切换该项的选中状态
+                item.IsSelected = !item.IsSelected;
+            }
+            else if (!_dragPendingModifier.HasFlag(ModifierKeys.Shift))
+            {
+                // 普通点击未发生拖拽：变为只选中这一项
+                ClipList.SelectedItems.Clear();
+                item.IsSelected = true;
+                SelectedItem = item.DataContext as ClipItem;
+            }
+        }
+    }
+
+    private void ClipList_PreviewMouseMove(object sender, System.Windows.Input.MouseEventArgs e)
     {
         if (e.LeftButton != MouseButtonState.Pressed || _isDragging) return;
 
         System.Windows.Point currentPoint = e.GetPosition(null);
         Vector diff = _dragStartPoint - currentPoint;
 
-        if (Math.Abs(diff.X) > SystemParameters.MinimumHorizontalDragDistance * 2 ||
-            Math.Abs(diff.Y) > SystemParameters.MinimumVerticalDragDistance * 2)
+        if (Math.Abs(diff.X) > SystemParameters.MinimumHorizontalDragDistance ||
+            Math.Abs(diff.Y) > SystemParameters.MinimumVerticalDragDistance)
         {
+            _dragPendingOnSelectedItem = false;
+            _dragPendingItem = null;
+
             if (e.OriginalSource is not DependencyObject source) return;
             var container = ItemsControl.ContainerFromElement(ClipList, source) as ListViewItem;
-            if (container is null) return;
 
             var itemsToDrag = new List<ClipItem>();
-            if (ClipList.SelectedItems.Count > 1 && container.IsSelected)
+            if (ClipList.SelectedItems.Count > 1)
             {
-                itemsToDrag.AddRange(ClipList.SelectedItems.Cast<ClipItem>());
+                // 按视觉列表从上至下保持顺序
+                itemsToDrag.AddRange(Items.Where(it => ClipList.SelectedItems.Contains(it)));
+                if (itemsToDrag.Count == 0) itemsToDrag.AddRange(ClipList.SelectedItems.Cast<ClipItem>());
             }
-            else if (container.DataContext is ClipItem singleItem)
+            else if (container?.DataContext is ClipItem singleItem)
             {
                 itemsToDrag.Add(singleItem);
+            }
+            else if (SelectedItem is not null)
+            {
+                itemsToDrag.Add(SelectedItem);
             }
 
             if (itemsToDrag.Count == 0) return;
@@ -669,31 +779,28 @@ public partial class MainWindow : Window, INotifyPropertyChanged
 
                 foreach (var item in itemsToDrag)
                 {
-                    if (item.Kind == ClipKind.File)
+                    if (item.Kind == ClipKind.File && (File.Exists(item.Text) || Directory.Exists(item.Text)))
                     {
-                        var formats = await _repository.GetFormatsAsync(item.Id);
-                        var fileFormat = formats.FirstOrDefault(f => f.Format == System.Windows.DataFormats.FileDrop);
-                        if (fileFormat is not null)
-                        {
-                            var files = System.Text.Json.JsonSerializer.Deserialize<string[]>(fileFormat.Data) ?? [];
-                            filePaths.AddRange(files.Where(File.Exists));
-                        }
+                        filePaths.Add(item.Text);
                     }
                     else if (item.Kind == ClipKind.Image)
                     {
                         var cacheDir = Path.Combine(Path.GetTempPath(), "DittoFlow", "DragCache");
                         Directory.CreateDirectory(cacheDir);
                         var tempFile = Path.Combine(cacheDir, $"drag_{item.Id}.png");
-                        var imgData = await _repository.GetImageDataAsync(item.Id);
-                        if (imgData is not null)
+                        if (!File.Exists(tempFile))
                         {
-                            var pngBytes = imgData.Format == "CF_DIB" ? ImageCodec.CreatePngFromDib(imgData.Data) : imgData.Data;
-                            if (pngBytes.Length > 0)
+                            var imgData = _repository.GetImageData(item.Id);
+                            if (imgData is not null)
                             {
-                                await File.WriteAllBytesAsync(tempFile, pngBytes);
-                                filePaths.Add(tempFile);
+                                var pngBytes = imgData.Format == "CF_DIB" ? ImageCodec.CreatePngFromDib(imgData.Data) : imgData.Data;
+                                if (pngBytes.Length > 0)
+                                {
+                                    File.WriteAllBytes(tempFile, pngBytes);
+                                }
                             }
                         }
+                        if (File.Exists(tempFile)) filePaths.Add(tempFile);
                     }
 
                     if (!string.IsNullOrEmpty(item.Text))
@@ -702,6 +809,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
                     }
                 }
 
+                // 1. 文件/图片支持拖入资源管理器或聊天窗口
                 if (filePaths.Count > 0)
                 {
                     var fileCollection = new System.Collections.Specialized.StringCollection();
@@ -709,12 +817,20 @@ public partial class MainWindow : Window, INotifyPropertyChanged
                     dataObject.SetFileDropList(fileCollection);
                 }
 
+                // 2. 文本支持拖入任何文本输入框 (换行拼接)
                 if (texts.Count > 0)
                 {
-                    dataObject.SetText(string.Join(Environment.NewLine + Environment.NewLine, texts));
+                    var combinedText = string.Join(Environment.NewLine, texts);
+                    dataObject.SetData(System.Windows.DataFormats.UnicodeText, combinedText);
+                    dataObject.SetData(System.Windows.DataFormats.Text, combinedText);
+                    dataObject.SetData(System.Windows.DataFormats.StringFormat, combinedText);
                 }
 
-                DragDrop.DoDragDrop(ClipList, dataObject, System.Windows.DragDropEffects.Copy);
+                var effect = System.Windows.DragDrop.DoDragDrop(ClipList, dataObject, System.Windows.DragDropEffects.Copy | System.Windows.DragDropEffects.Move);
+                if (effect != System.Windows.DragDropEffects.None)
+                {
+                    HidePanel();
+                }
             }
             catch (Exception ex)
             {
