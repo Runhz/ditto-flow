@@ -21,6 +21,13 @@ public partial class App : System.Windows.Application
                 EnvironmentVariableTarget.Process);
         }
 
+        // OCR 子进程：不创建窗口、不占单实例锁，处理完主进程发来的图片就退出
+        if (e.Args.Length > 0 && e.Args[0] == OcrService.WorkerArgument)
+        {
+            Shutdown(OcrService.RunWorker());
+            return;
+        }
+
         base.OnStartup(e);
         // 常驻托盘程序：UI 线程上的偶发异常（如剪贴板被占用）只记录日志，不让整个进程退出
         DispatcherUnhandledException += (_, args) =>
@@ -52,6 +59,9 @@ public partial class App : System.Windows.Application
             var outputPath = e.Args[renderPreviewIndex + 1];
             var showSettings = e.Args.Contains("--preview-settings", StringComparer.OrdinalIgnoreCase);
             var showCustomSettings = e.Args.Contains("--preview-custom", StringComparer.OrdinalIgnoreCase);
+            var showRulesSettings = e.Args.Contains("--preview-rules", StringComparer.OrdinalIgnoreCase);
+            var showSnippetEditor = e.Args.Contains("--preview-snippet", StringComparer.OrdinalIgnoreCase);
+            var settingsPage = showRulesSettings ? "rules" : showCustomSettings ? "custom" : "general";
             var showQuickLook = e.Args.Contains("--preview-quicklook", StringComparer.OrdinalIgnoreCase);
             var showQr = e.Args.Contains("--preview-qr", StringComparer.OrdinalIgnoreCase);
             var previewLight = e.Args.Contains("--preview-light", StringComparer.OrdinalIgnoreCase);
@@ -73,7 +83,7 @@ public partial class App : System.Windows.Application
                 var exitCode = 0;
                 try
                 {
-                    await previewWindow.RenderPreviewAsync(outputPath, showSettings, showCustomSettings, showQuickLook, showQr, previewFilter);
+                    await previewWindow.RenderPreviewAsync(outputPath, showSettings || showRulesSettings, settingsPage, showQuickLook, showQr, previewFilter, showSnippetEditor);
                 }
                 catch (Exception exception)
                 {

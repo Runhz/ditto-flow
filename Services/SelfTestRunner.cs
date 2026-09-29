@@ -58,10 +58,9 @@ public static class SelfTestRunner
                 22);
             checks["fixed_bottom_center"] = Math.Abs(placement.Left * 1.5 + 640 * 1.5 / 2 - 960) < 0.01
                                              && Math.Abs(1040 - (placement.Top * 1.5 + 570 * 1.5) - 22 * 1.5) < 0.01;
-            checks["appearance_presets"] = MainWindow.ResolveGlassAlpha("clear") == 0x48
-                                             && MainWindow.ResolveGlassAlpha("readable") == 0x98
-                                             && MainWindow.ResolveRowHeight("compact") == 40
-                                             && MainWindow.ResolveRowHeight("comfortable") == 50;
+            checks["appearance_presets"] = MainWindow.ResolveRowHeight("compact") == 46
+                                             && MainWindow.ResolveRowHeight("standard") == 56
+                                             && MainWindow.ResolveRowHeight("comfortable") == 64;
             checks["obsidian_matte_theme"] = MainWindow.GetThemeWindowColor(true) == "#141A26"
                                              && MainWindow.GetThemeWindowColor(false) == "#F5F7FA";
             checks["interactive_element_detection"] = MainWindow.IsInteractiveType(typeof(System.Windows.Controls.Button))
@@ -177,6 +176,8 @@ public static class SelfTestRunner
                                                      && ImageCodec.DecodeBitmap(storedImage.Data) is not null;
                 checks["database_quick_check"] = await repository.QuickCheckAsync();
 
+                await RunFeatureChecksAsync(checks, testDirectory);
+
                 var legacyPath = Path.Combine(testDirectory, "legacy.db");
                 await CreateLegacyDatabaseAsync(legacyPath);
                 var migrationRepository = new ClipRepository(Path.Combine(testDirectory, "migrated.db"));
@@ -222,6 +223,147 @@ public static class SelfTestRunner
             await File.WriteAllTextAsync(outputPath, payload, new UTF8Encoding(false));
             return 1;
         }
+    }
+
+    private static ClipboardSnapshot TextSnapshot(string text, string source = "self-test", DateTimeOffset? createdAt = null)
+    {
+        var format = new ClipboardFormatData("UnicodeText", Encoding.UTF8.GetBytes(text));
+        return new ClipboardSnapshot(text, ClipKind.Text, source, [format], createdAt ?? DateTimeOffset.Now, ClipboardMonitor.ComputeHash([format]));
+    }
+
+    /// <summary>本次新增功能：拼音、全文索引、截断正文、片段模板、粘贴规则、文件路径、缩略图、增量清理、压缩、OCR。</summary>
+    private static async Task RunFeatureChecksAsync(Dictionary<string, object> checks, string testDirectory)
+    {
+        var repository = new ClipRepository(Path.Combine(testDirectory, "features.db"));
+        var wechat = await repository.AddSnapshotAsync(TextSnapshot("微信聊天记录导出"), 500);
+        var byInitials = await repository.GetClipsAsync("wx", "all", null, 50);
+        var byFullPinyin = await repository.GetClipsAsync("weixin", "all", null, 50);
+        var byMixed = await repository.GetClipsAsync("liaotian", "all", null, 50);
+        checks["pinyin_search"] = byInitials.Items.Any(item => item.Id == wechat.Id)
+                                  && byFullPinyin.Items.Any(item => item.Id == wechat.Id)
+                                  && byMixed.Items.Any(item => item.Id == wechat.Id)
+                                  && PinyinIndex.Build("Hello") == string.Empty;
+
+        // 超长正文：列表只取前 300 字，全文检索和完整读取仍然覆盖尾部
+        var longText = string.Concat(Enumerable.Repeat("填充内容 filler ", 800)) + "尾部关键字XYZ987";
+        var longWrite = await repository.AddSnapshotAsync(TextSnapshot(longText), 500);
+        var longItem = await repository.GetClipAsync(longWrite.Id);
+        var tailSearch = await repository.GetClipsAsync("尾部关键字XYZ987", "all", null, 50);
+        var shortSearch = await repository.GetClipsAsync("尾部", "all", null, 50);
+        checks["fulltext_index"] = repository.FullTextSearchEnabled
+                                   && tailSearch.TotalCount == 1 && tailSearch.Items[0].Id == longWrite.Id
+                                   && shortSearch.TotalCount == 1;
+        checks["list_text_truncated"] = longItem is { IsTextTruncated: true }
+                                        && longItem.Text.Length <= 300
+                                        && longItem.TextLength == longText.Length
+                                        && await repository.GetTextAsync(longWrite.Id) == longText;
+
+        // 片段模板：独立筛选、不进“全部”、不被清理；变量展开
+        var snippetId = await repository.SaveSnippetAsync(null, "周报开头", "{日期} 周报：{剪贴板}");
+        var snippetPage = await repository.GetClipsAsync("", "snippet", null, 50);
+        var allPage = await repository.GetClipsAsync("", "all", null, 50);
+        var snippetByTitle = await repository.GetClipsAsync("zhoubao", "snippet", null, 50);
+        await repository.SaveSnippetAsync(snippetId, "周报开头", "{日期:yyyy}/{剪贴板}/{{x}}/{未知}");
+        await repository.ClearUnfavoritedAsync();
+        await repository.TrimAsync(1);
+        var snippetAfterClear = await repository.GetClipAsync(snippetId);
+        var expanded = SnippetExpander.Expand(await repository.GetTextAsync(snippetId), new DateTime(2026, 9, 29, 8, 5, 0), () => "CB");
+        checks["snippet_templates"] = snippetPage.TotalCount == 1 && snippetPage.Items[0] is { IsSnippet: true, Title: "周报开头" }
+                                      && allPage.Items.All(item => item.Id != snippetId)
+                                      && snippetByTitle.TotalCount == 1
+                                      && snippetAfterClear is { IsSnippet: true }
+                                      && expanded == "2026/CB/{x}/{未知}"
+                                      && SnippetExpander.Expand("{星期} {时间}", new DateTime(2026, 9, 29, 8, 5, 0), () => "") == "星期二 08:05";
+
+        // 粘贴规则：终端默认列表命中，普通程序不命中
+        checks["paste_rules"] = AppSettings.MatchesExcludedApps(AppSettings.DefaultTerminalApps, "WindowsTerminal", "WindowsTerminal")
+                                && AppSettings.MatchesExcludedApps(AppSettings.DefaultTerminalApps, "pwsh", "pwsh")
+                                && !AppSettings.MatchesExcludedApps(AppSettings.DefaultTerminalApps, "notepad", "notepad")
+                                && new AppSettings().ResolvePasteRule(string.Empty) == PasteRule.None;
+
+        // 多文件记录：取真实路径列表，而不是换行拼接的正文
+        string[] files = [@"C:\Windows\win.ini", @"C:\Windows\system.ini"];
+        var fileFormats = new List<ClipboardFormatData> { new(System.Windows.DataFormats.FileDrop, JsonSerializer.SerializeToUtf8Bytes(files)) };
+        var fileWrite = await repository.AddSnapshotAsync(
+            new ClipboardSnapshot(string.Join(Environment.NewLine, files), ClipKind.File, "self-test", fileFormats, DateTimeOffset.Now, ClipboardMonitor.ComputeHash(fileFormats)), 500);
+        var filePaths = await repository.GetFilePathsAsync(fileWrite.Id);
+        checks["multi_file_paths"] = filePaths.SequenceEqual(files);
+
+        // 增量清理：上限 100（最小值），连续新增 150 条后维持在上限附近（每 20 条清理一次）
+        var trimRepository = new ClipRepository(Path.Combine(testDirectory, "trim.db"));
+        for (var index = 0; index < 150; index++) await trimRepository.AddSnapshotAsync(TextSnapshot($"trim item {index}"), 100);
+        var trimCount = (await trimRepository.GetClipsAsync("", "all", null, 200)).TotalCount;
+        checks["batched_trim"] = trimCount is >= 100 and < 120;
+
+        // 旧库压缩：auto_vacuum=NONE 且空闲页过多时先备份再压缩，数据不丢
+        checks["database_compaction"] = await TestCompactionAsync(testDirectory);
+
+        // 采集时生成缩略图 + OCR 识别后可搜索
+        var ocrImage = RenderTextPng("识别测试 Ditto 2026-09-29", 760, 120);
+        var imageFormats = new List<ClipboardFormatData> { new("PNG", ocrImage) };
+        var thumb = ImageCodec.CreateThumbnail(ocrImage);
+        var imageWrite = await repository.AddSnapshotAsync(
+            new ClipboardSnapshot(string.Empty, ClipKind.Image, "self-test", imageFormats, DateTimeOffset.Now, ClipboardMonitor.ComputeHash(imageFormats), thumb), 500);
+        var storedThumb = await repository.GetThumbnailAsync(imageWrite.Id);
+        checks["capture_thumbnail"] = storedThumb is { SourceWidth: 760, SourceHeight: 120 }
+                                      && storedThumb.Data.Length < 16 * 1024
+                                      && ImageCodec.DecodeThumbnail(storedThumb.Data, false, ImageCodec.ThumbnailMaxSide) is not null;
+
+        var ocr = new OcrService(repository);
+        var recognizedCount = await ocr.RunPendingAsync();
+        var ocrText = await repository.GetOcrTextAsync(imageWrite.Id) ?? string.Empty;
+        var ocrSearch = await repository.GetClipsAsync("识别测试", "image", null, 50);
+        var ocrShortSearch = await repository.GetClipsAsync("识别", "image", null, 50);
+        checks["ocr_line_cleanup"] = OcrEngineInterop.CleanLine(" 2026 一 09 一 29 统 一 编码 ") == "2026-09-29 统一编码";
+        checks["ocr_recognize_and_search"] = ocr.IsAvailable
+            ? recognizedCount == 1 && ocrText.Contains("识别测试") && ocrText.Contains("2026-09-29")
+              && ocrSearch.Items.Any(item => item.Id == imageWrite.Id) && ocrShortSearch.Items.Any(item => item.Id == imageWrite.Id)
+              && (await repository.GetPendingOcrIdsAsync(10)).Count == 0
+            : "skipped: no OCR language pack";
+    }
+
+    private static byte[] RenderTextPng(string text, int width, int height)
+    {
+        using var bitmap = new System.Drawing.Bitmap(width, height);
+        using (var graphics = System.Drawing.Graphics.FromImage(bitmap))
+        {
+            graphics.Clear(System.Drawing.Color.White);
+            graphics.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+            using var font = new System.Drawing.Font("Microsoft YaHei UI", 30);
+            graphics.DrawString(text, font, System.Drawing.Brushes.Black, 16, 30);
+        }
+        using var stream = new MemoryStream();
+        bitmap.Save(stream, System.Drawing.Imaging.ImageFormat.Png);
+        return stream.ToArray();
+    }
+
+    private static async Task<bool> TestCompactionAsync(string testDirectory)
+    {
+        var path = Path.Combine(testDirectory, "bloated.db");
+        await using (var connection = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={path};Pooling=False"))
+        {
+            await connection.OpenAsync();
+            await using var command = connection.CreateCommand();
+            command.CommandText = """
+                PRAGMA auto_vacuum = NONE;
+                CREATE TABLE filler (id INTEGER PRIMARY KEY, data BLOB);
+                WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 400)
+                INSERT INTO filler (data) SELECT randomblob(16384) FROM n;
+                DELETE FROM filler;
+                """;
+            await command.ExecuteNonQueryAsync();
+        }
+        var repository = new ClipRepository(path);
+        var kept = await repository.AddSnapshotAsync(TextSnapshot("压缩后仍在"), 500);
+        var result = await repository.CompactIfNeededAsync();
+        var second = await repository.CompactIfNeededAsync();
+        var backups = Directory.GetFiles(Path.Combine(testDirectory, "backup"), "history-before-compact-*.db");
+        var survived = await repository.GetClipAsync(kept.Id);
+        return result.Compacted && result.BytesAfter < result.BytesBefore / 4
+               && !second.Compacted
+               && backups.Length == 1 && new FileInfo(backups[0]).Length > 0
+               && survived?.Text == "压缩后仍在"
+               && await repository.QuickCheckAsync() == "ok";
     }
 
     private static async Task CreateLegacyDatabaseAsync(string path)

@@ -35,6 +35,11 @@
                     <Path Data="{StaticResource IconDocTextGeometry}" Width="13" Height="13" Stretch="Uniform" Fill="{DynamicResource TextSecondaryBrush}"/>
                 </MenuItem.Icon>
             </MenuItem>
+            <MenuItem Header="存为片段模板 / 编辑片段" Click="SnippetMenu_Click">
+                <MenuItem.Icon>
+                    <Path Data="{StaticResource IconSparklesGeometry}" Width="13" Height="13" Stretch="Uniform" Fill="{DynamicResource AccentBrush}"/>
+                </MenuItem.Icon>
+            </MenuItem>
             <MenuItem Header="以文件形式复制" InputGestureText="Ctrl+Shift+C" Click="CopyAsFileMenu_Click">
                 <MenuItem.Icon>
                     <Path Data="{StaticResource IconFileGeometry}" Width="13" Height="13" Stretch="Uniform" Fill="{DynamicResource TextSecondaryBrush}"/>
@@ -183,6 +188,8 @@
                     <RadioButton Style="{StaticResource FilterChip}" Content="文件" Tag="file" Checked="FilterChip_Checked"/>
                     <RadioButton Style="{StaticResource FilterChip}" Content="常用" Tag="pinned" Checked="FilterChip_Checked"/>
                     <RadioButton Style="{StaticResource FilterChip}" Content="收藏" Tag="favorite" Checked="FilterChip_Checked"/>
+                    <RadioButton Style="{StaticResource FilterChip}" Content="片段" Tag="snippet" Checked="FilterChip_Checked"
+                                 ToolTip="片段模板：支持 {日期} {时间} {剪贴板} 等变量，粘贴时自动展开"/>
                 </StackPanel>
                 </Grid>
                 <Border Background="Transparent" Cursor="Hand" ToolTip="点击刷新列表 (F5 / Ctrl+R)" HorizontalAlignment="Right" VerticalAlignment="Center" MouseLeftButtonUp="RefreshSummary_MouseLeftButtonUp">
@@ -203,6 +210,8 @@
                     <Ellipse Width="6" Height="6" Fill="{DynamicResource AccentBrush}" Margin="0,0,8,0"/>
                     <TextBlock Text="{Binding SectionTitle}" Foreground="{DynamicResource TextPrimaryBrush}" FontWeight="SemiBold" FontSize="12.5"/>
                 </StackPanel>
+                <Button x:Name="NewSnippetButton" Style="{StaticResource SecondaryButton}" Height="24" Padding="10,0" HorizontalAlignment="Right"
+                        Visibility="Collapsed" Content="+ 新建片段" AutomationProperties.Name="新建片段模板" Click="NewSnippetButton_Click"/>
             </Grid>
 
             <!-- 4. 历史记录列表主区域 (对齐参考图：卡片直接悬浮于窗口表面，无外部灰框包裹) -->
@@ -223,20 +232,13 @@
                               PreviewMouseRightButtonDown="ClipList_PreviewMouseRightButtonDown"
                               PreviewMouseWheel="ClipList_PreviewMouseWheel"
                               ScrollViewer.ScrollChanged="ClipList_ScrollChanged"
-                              SelectionChanged="ClipList_SelectionChanged" MouseDoubleClick="ClipList_MouseDoubleClick"
-                              RenderTransformOrigin="0.5,0">
-                        <ListView.RenderTransform>
-                            <TransformGroup>
-                                <TranslateTransform x:Name="ClipListTranslate" Y="0"/>
-                                <ScaleTransform x:Name="ClipListScale" ScaleX="1.0" ScaleY="1.0"/>
-                            </TransformGroup>
-                        </ListView.RenderTransform>
+                              MouseDoubleClick="ClipList_MouseDoubleClick">
                         <ListView.Resources>
                             <Style TargetType="{x:Type ScrollBar}" BasedOn="{StaticResource FluentScrollBar}"/>
                         </ListView.Resources>
                         <ListView.ItemTemplate>
                             <DataTemplate>
-                                <Grid Height="56" Margin="10,0">
+                                <Grid Height="{Binding DataContext.RowHeight, RelativeSource={RelativeSource AncestorType=ListView}}" Margin="10,0">
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="34"/>
                                         <ColumnDefinition Width="48"/>
@@ -247,7 +249,7 @@
 
                                     <!-- 1. 编号徽章 (未选为微灰底/深灰底，选中为纯正电光蓝) -->
                                     <Border x:Name="NumberBadge" Grid.Column="0" Width="28" Height="28" CornerRadius="8"
-                                            Background="{DynamicResource NumberBadgeBrush}"
+                                            Background="{DynamicResource NumberBadgeBrush}" Visibility="{Binding QuickKeyVisibility}"
                                             HorizontalAlignment="Left" VerticalAlignment="Center">
                                         <TextBlock x:Name="NumberText" Text="{Binding QuickKeyText}"
                                                    Foreground="{DynamicResource TextSecondaryBrush}"
@@ -527,6 +529,8 @@
                                              IsChecked="True" Checked="SettingsTab_Checked"/>
                                 <RadioButton x:Name="CustomSettingsTab" Style="{StaticResource SettingsTabChip}" Content="个性定制" Tag="custom"
                                              Checked="SettingsTab_Checked"/>
+                                <RadioButton x:Name="RulesSettingsTab" Style="{StaticResource SettingsTabChip}" Content="粘贴与识别" Tag="rules"
+                                             Checked="SettingsTab_Checked"/>
                             </StackPanel>
                         </Border>
 
@@ -773,6 +777,96 @@
                             </Border>
                         </Grid>
 
+                        <!-- 粘贴与识别设置 (Paste Rules & OCR) -->
+                        <Grid x:Name="RulesSettingsContent" Grid.Row="3" Visibility="Collapsed">
+                            <Grid.RenderTransform>
+                                <TranslateTransform x:Name="RulesContentTranslate" X="0"/>
+                            </Grid.RenderTransform>
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="112"/>
+                                <RowDefinition Height="10"/>
+                                <RowDefinition Height="56"/>
+                                <RowDefinition Height="*"/>
+                            </Grid.RowDefinitions>
+
+                            <!-- 分组卡片 1：按目标程序的粘贴规则 -->
+                            <Border Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="10">
+                                <Grid>
+                                    <Grid.RowDefinitions>
+                                        <RowDefinition Height="56"/>
+                                        <RowDefinition Height="56"/>
+                                    </Grid.RowDefinitions>
+                                    <Grid Grid.Row="0" Margin="12,0">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="36"/>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="196"/>
+                                        </Grid.ColumnDefinitions>
+                                        <Border Grid.Column="0" Width="26" Height="26" CornerRadius="6" Background="{DynamicResource SurfaceRaisedBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" HorizontalAlignment="Left" VerticalAlignment="Center">
+                                            <Path Data="{StaticResource IconDocTextGeometry}" Width="12" Height="12" Stretch="Uniform" Fill="{DynamicResource TextSecondaryBrush}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                        </Border>
+                                        <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                            <TextBlock Text="粘贴为纯文本的程序" Foreground="{DynamicResource TextPrimaryBrush}" FontWeight="Medium" FontSize="10.5"/>
+                                            <TextBlock Text="去掉网页/Word 的字体颜色等格式" Foreground="{DynamicResource TextTertiaryBrush}" FontSize="8.5" Margin="0,1,0,0" TextWrapping="Wrap"/>
+                                        </StackPanel>
+                                        <Border Grid.Column="2" Height="28" Background="{DynamicResource SurfaceRaisedBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="6">
+                                            <TextBox x:Name="PlainTextAppsBox" Background="Transparent" BorderThickness="0" Padding="8,0"
+                                                     Foreground="{DynamicResource TextPrimaryBrush}" FontSize="9.5" VerticalContentAlignment="Center"
+                                                     ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" AutomationProperties.Name="粘贴为纯文本的程序"
+                                                     LostFocus="PasteRuleApps_LostFocus"/>
+                                        </Border>
+                                    </Grid>
+
+                                    <Border Grid.Row="1" Height="1" Background="{DynamicResource BorderBrush}" Margin="48,0,12,0" VerticalAlignment="Top"/>
+
+                                    <Grid Grid.Row="1" Margin="12,0">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="36"/>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="196"/>
+                                        </Grid.ColumnDefinitions>
+                                        <Border Grid.Column="0" Width="26" Height="26" CornerRadius="6" Background="{DynamicResource SurfaceRaisedBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" HorizontalAlignment="Left" VerticalAlignment="Center">
+                                            <Path Data="{StaticResource IconSparklesGeometry}" Width="12" Height="12" Stretch="Uniform" Fill="{DynamicResource TextSecondaryBrush}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                        </Border>
+                                        <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                            <TextBlock Text="去掉首尾空白的程序" Foreground="{DynamicResource TextPrimaryBrush}" FontWeight="Medium" FontSize="10.5"/>
+                                            <TextBlock Text="防止末尾换行在终端里直接执行" Foreground="{DynamicResource TextTertiaryBrush}" FontSize="8.5" Margin="0,1,0,0" TextWrapping="Wrap"/>
+                                        </StackPanel>
+                                        <Border Grid.Column="2" Height="28" Background="{DynamicResource SurfaceRaisedBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="6">
+                                            <TextBox x:Name="TrimAppsBox" Background="Transparent" BorderThickness="0" Padding="8,0"
+                                                     Foreground="{DynamicResource TextPrimaryBrush}" FontSize="9.5" VerticalContentAlignment="Center"
+                                                     ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" AutomationProperties.Name="去掉首尾空白的程序"
+                                                     LostFocus="PasteRuleApps_LostFocus"/>
+                                        </Border>
+                                    </Grid>
+                                </Grid>
+                            </Border>
+
+                            <!-- 分组卡片 2：图片文字识别 -->
+                            <Border Grid.Row="2" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="10">
+                                <Grid Margin="12,0">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="36"/>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <Border Grid.Column="0" Width="26" Height="26" CornerRadius="6" Background="{DynamicResource SurfaceRaisedBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" HorizontalAlignment="Left" VerticalAlignment="Center">
+                                        <Path Data="{StaticResource IconEyeGeometry}" Width="12" Height="12" Stretch="Uniform" Fill="{DynamicResource TextSecondaryBrush}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                    </Border>
+                                    <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                        <TextBlock Text="图片文字识别 (OCR)" Foreground="{DynamicResource TextPrimaryBrush}" FontWeight="Medium" FontSize="10.5"/>
+                                        <TextBlock x:Name="OcrStatusText" Text="系统自带引擎，本机离线；识别后可直接搜索截图里的文字" Foreground="{DynamicResource TextTertiaryBrush}" FontSize="8.5" Margin="0,1,0,0" TextTrimming="CharacterEllipsis"/>
+                                    </StackPanel>
+                                    <ToggleButton x:Name="OcrEnabledToggle" Grid.Column="2" Style="{StaticResource GlassToggle}"
+                                                  AutomationProperties.Name="图片文字识别" HorizontalAlignment="Right" VerticalAlignment="Center"
+                                                  Checked="OcrEnabledToggle_Changed" Unchecked="OcrEnabledToggle_Changed"/>
+                                </Grid>
+                            </Border>
+
+                            <TextBlock Grid.Row="3" Margin="4,10,4,0" TextWrapping="Wrap" Foreground="{DynamicResource TextTertiaryBrush}" FontSize="9"
+                                       Text="进程名用逗号分隔，例如 WindowsTerminal, cmd, pwsh。图片、文件记录不受粘贴规则影响；片段模板始终按纯文本粘贴。"/>
+                        </Grid>
+
                         <!-- 设置底部操作栏 (常规模式) -->
                         <Border x:Name="GeneralSettingsActions" Grid.Row="5" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="8" Padding="4">
                             <Grid>
@@ -784,6 +878,16 @@
                                     <Button Style="{StaticResource GlassButton}" Foreground="{DynamicResource TextSecondaryBrush}" Padding="8,4"
                                             Content="退出应用" Click="ExitButton_Click"/>
                                 </StackPanel>
+                            </Grid>
+                        </Border>
+
+                        <!-- 设置底部操作栏 (粘贴与识别) -->
+                        <Border x:Name="RulesSettingsActions" Grid.Row="5" Visibility="Collapsed" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="8" Padding="4">
+                            <Grid>
+                                <Button Style="{StaticResource GlassButton}" Foreground="{DynamicResource TextSecondaryBrush}" HorizontalAlignment="Left" Padding="10,4"
+                                        Content="恢复默认" Click="ResetRulesSettingsButton_Click"/>
+                                <Button Style="{StaticResource PrimaryButton}" HorizontalAlignment="Right" Padding="14,4"
+                                        Content="完成" Click="DoneSettingsButton_Click"/>
                             </Grid>
                         </Border>
 
@@ -849,6 +953,26 @@
                         <Grid Grid.Row="1" Margin="0,8,0,8">
                             <!-- 图片预览模式 -->
                             <Grid x:Name="ImagePreviewContainer" Visibility="Collapsed">
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="*"/>
+                                    <RowDefinition Height="Auto"/>
+                                </Grid.RowDefinitions>
+                                <!-- 离线文字识别结果：有文字才显示，可框选部分复制 -->
+                                <Border x:Name="OcrTextPanel" Grid.Row="1" Visibility="Collapsed" Margin="0,8,0,0" Background="{DynamicResource SurfaceBrush}"
+                                        BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="8" Padding="10,6,6,6">
+                                    <Grid>
+                                        <Grid.RowDefinitions>
+                                            <RowDefinition Height="Auto"/>
+                                            <RowDefinition Height="Auto"/>
+                                        </Grid.RowDefinitions>
+                                        <TextBlock Text="🔤 识别出的文字 (本机离线)" Foreground="{DynamicResource TextSecondaryBrush}" FontSize="10.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                        <Button Style="{StaticResource PrimaryButton}" Height="22" Padding="8,0" HorizontalAlignment="Right"
+                                                Content="复制文字" FontSize="10" Click="CopyOcrTextButton_Click" ToolTip="有选中时只复制选中部分"/>
+                                        <TextBox x:Name="OcrTextBox" Grid.Row="1" Margin="0,4,0,0" MaxHeight="84" Background="Transparent" BorderThickness="0" Padding="0"
+                                                 Foreground="{DynamicResource TextPrimaryBrush}" FontSize="11" IsReadOnly="True" TextWrapping="Wrap"
+                                                 VerticalScrollBarVisibility="Auto" SelectionBrush="{DynamicResource AccentBrush}" AutomationProperties.Name="识别出的文字"/>
+                                    </Grid>
+                                </Border>
                                 <Border Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="8" ClipToBounds="True">
                                     <Grid>
                                         <Image x:Name="LargeImagePreview" Stretch="Uniform" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="8"/>
@@ -1019,6 +1143,84 @@
                                         Content="返回预览" Click="CloseQrOverlayButton_Click"/>
                             </Grid>
                         </Border>
+                    </Grid>
+                </Border>
+            </Border>
+
+            <!-- 片段模板编辑器 (Snippet Editor Sheet) -->
+            <Border x:Name="SnippetEditorPanel" Grid.RowSpan="5" Visibility="Collapsed" Background="{DynamicResource OverlayDimBrush}" CornerRadius="23" Margin="-18,-16,-18,-14">
+                <Border x:Name="SnippetEditorSheet" Width="500" Height="420" HorizontalAlignment="Center" VerticalAlignment="Center"
+                        Background="{DynamicResource WindowBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="12" Padding="18"
+                        RenderTransformOrigin="0.5,0.5">
+                    <Border.RenderTransform>
+                        <TransformGroup>
+                            <TranslateTransform x:Name="SnippetSheetTranslate" Y="0"/>
+                            <ScaleTransform x:Name="SnippetSheetScale" ScaleX="1.0" ScaleY="1.0"/>
+                        </TransformGroup>
+                    </Border.RenderTransform>
+                    <Border.Effect>
+                        <DropShadowEffect Color="#000000" BlurRadius="24" ShadowDepth="6" Opacity="0.22"/>
+                    </Border.Effect>
+                    <Grid>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="36"/>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="*"/>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="44"/>
+                        </Grid.RowDefinitions>
+
+                        <Grid Grid.Row="0">
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <Path Data="{StaticResource IconSparklesGeometry}" Width="15" Height="15" Stretch="Uniform" Fill="{DynamicResource AccentBrush}" Margin="0,0,8,0"/>
+                                <TextBlock x:Name="SnippetEditorTitle" Text="新建片段模板" Foreground="{DynamicResource TextPrimaryBrush}" FontSize="13.5" FontWeight="SemiBold"/>
+                            </StackPanel>
+                            <Button Style="{StaticResource RoundIconButton}" Width="26" Height="26" HorizontalAlignment="Right" VerticalAlignment="Center"
+                                    AutomationProperties.Name="关闭片段编辑" Click="CloseSnippetEditor_Click">
+                                <Path Data="{StaticResource IconCloseGeometry}" Width="9" Height="9" Stretch="Uniform" Fill="{DynamicResource TextSecondaryBrush}"/>
+                            </Button>
+                        </Grid>
+
+                        <!-- 名称 -->
+                        <Border Grid.Row="1" Height="32" Margin="0,6,0,8" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="8">
+                            <Grid>
+                                <TextBlock x:Name="SnippetTitlePlaceholder" Text="片段名称（可选，例如：周报开头）" Foreground="{DynamicResource TextPlaceholderBrush}"
+                                           FontSize="11" Margin="10,0" VerticalAlignment="Center" IsHitTestVisible="False"/>
+                                <TextBox x:Name="SnippetTitleBox" Background="Transparent" BorderThickness="0" Padding="10,0" FontSize="11.5"
+                                         Foreground="{DynamicResource TextPrimaryBrush}" VerticalContentAlignment="Center" MaxLength="80"
+                                         AutomationProperties.Name="片段名称" TextChanged="SnippetEditor_TextChanged"/>
+                            </Grid>
+                        </Border>
+
+                        <!-- 正文 -->
+                        <Border Grid.Row="2" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="8">
+                            <Grid>
+                                <TextBlock x:Name="SnippetBodyPlaceholder" Text="模板正文，点下方变量插入到光标处" Foreground="{DynamicResource TextPlaceholderBrush}"
+                                           FontSize="11" Margin="10,9" VerticalAlignment="Top" IsHitTestVisible="False"/>
+                                <TextBox x:Name="SnippetBodyBox" Background="Transparent" BorderThickness="0" Padding="8" FontSize="11.5"
+                                         Foreground="{DynamicResource TextPrimaryBrush}" FontFamily="Cascadia Code, Consolas, Microsoft YaHei UI"
+                                         AcceptsReturn="True" AcceptsTab="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto"
+                                         SelectionBrush="{DynamicResource AccentBrush}" AutomationProperties.Name="片段正文" TextChanged="SnippetEditor_TextChanged"/>
+                            </Grid>
+                        </Border>
+
+                        <!-- 变量 -->
+                        <WrapPanel x:Name="SnippetVariablePanel" Grid.Row="3" Margin="0,8,0,0"/>
+
+                        <!-- 展开预览 -->
+                        <Border Grid.Row="4" Margin="0,6,0,0" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="7" Padding="10,5">
+                            <TextBlock x:Name="SnippetPreviewText" Text="展开预览：" Foreground="{DynamicResource TextSecondaryBrush}" FontSize="10" TextTrimming="CharacterEllipsis"/>
+                        </Border>
+
+                        <Grid Grid.Row="5" VerticalAlignment="Bottom">
+                            <Button x:Name="DeleteSnippetButton" Style="{StaticResource GlassButton}" Foreground="{DynamicResource DangerBrush}" HorizontalAlignment="Left" Padding="10,4"
+                                    Content="删除片段" Visibility="Collapsed" Click="DeleteSnippetButton_Click"/>
+                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                                <Button Style="{StaticResource GlassButton}" Padding="10,4" Margin="0,0,6,0" Content="取消 (ESC)" Click="CloseSnippetEditor_Click"/>
+                                <Button x:Name="SaveSnippetButton" Style="{StaticResource PrimaryButton}" Padding="16,4" Content="保存 (Ctrl+S)" Click="SaveSnippetButton_Click"/>
+                            </StackPanel>
+                        </Grid>
                     </Grid>
                 </Border>
             </Border>

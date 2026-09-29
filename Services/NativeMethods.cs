@@ -6,7 +6,6 @@ internal static class NativeMethods
 {
     internal const int WmHotkey = 0x0312;
     internal const int WmClipboardUpdate = 0x031D;
-    internal const int WmShowDittoTrayIcon = 0x0400 + 200;
     internal const uint ModControl = 0x0002;
     internal const uint ModShift = 0x0004;
     internal const uint ModAlt = 0x0001;
@@ -23,16 +22,11 @@ internal static class NativeMethods
     internal const int WmKeyDown = 0x0100;
     internal const int WmSysKeyDown = 0x0104;
     internal const int VkEscape = 0x1B;
-    internal const int VkKeyQ = 0x51;
-    private const int AccentEnableAcrylicBlurBehind = 4;
-    private const int WindowCompositionAttributeAccentPolicy = 19;
     private const int DwmwaWindowCornerPreference = 33;
     private const int DwmwaSystemBackdropType = 38;
-    private const int DwmWindowCornerRound = 2;
     private const int DwmWindowCornerDoNotRound = 1;
     private const int DwmwaBorderColor = 34;
     private const uint DwmColorNone = 0xFFFFFFFE;
-    private const int DwmSystemBackdropTransientWindow = 3;
 
     [DllImport("user32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
@@ -85,19 +79,19 @@ internal static class NativeMethods
     [return: MarshalAs(UnmanagedType.Bool)]
     internal static extern bool IsIconic(IntPtr hWnd);
 
-    [DllImport("user32.dll")]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    internal static extern bool IsWindow(IntPtr hWnd);
+    // 前台窗口切换事件：替代原来 250ms 的轮询计时器，只在真正切换时回调一次
+    internal const uint EventSystemForeground = 0x0003;
+    internal const uint WineventOutOfContext = 0x0000;
+    internal const uint WineventSkipOwnProcess = 0x0002;
 
-    internal delegate bool EnumWindowsCallback(IntPtr hWnd, IntPtr lParam);
-
-    [DllImport("user32.dll")]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    internal static extern bool EnumWindows(EnumWindowsCallback callback, IntPtr lParam);
+    internal delegate void WinEventProc(IntPtr hWinEventHook, uint eventType, IntPtr hwnd, int idObject, int idChild, uint idEventThread, uint dwmsEventTime);
 
     [DllImport("user32.dll")]
+    internal static extern IntPtr SetWinEventHook(uint eventMin, uint eventMax, IntPtr hmodWinEventProc, WinEventProc lpfnWinEventProc, uint idProcess, uint idThread, uint dwFlags);
+
+    [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
-    internal static extern bool PostMessage(IntPtr hWnd, int message, IntPtr wParam, IntPtr lParam);
+    internal static extern bool UnhookWinEvent(IntPtr hWinEventHook);
 
     [DllImport("user32.dll")]
     internal static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
@@ -137,14 +131,8 @@ internal static class NativeMethods
     [return: MarshalAs(UnmanagedType.Bool)]
     internal static extern bool EmptyWorkingSet(IntPtr process);
 
-    [DllImport("user32.dll")]
-    private static extern int SetWindowCompositionAttribute(IntPtr hwnd, ref WindowCompositionAttributeData data);
-
     [DllImport("dwmapi.dll")]
     private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute, ref int value, int valueSize);
-
-    [DllImport("dwmapi.dll")]
-    private static extern int DwmExtendFrameIntoClientArea(IntPtr hwnd, ref Margins margins);
 
     internal static void SetWindowMatteAndCorners(IntPtr hwnd, bool isDark)
     {
@@ -161,74 +149,6 @@ internal static class NativeMethods
 
         var backdropNone = 1; // DWMSBT_NONE: 禁用任何亚克力或云母毛玻璃，呈现 100% 现代纯色哑光质感
         _ = DwmSetWindowAttribute(hwnd, DwmwaSystemBackdropType, ref backdropNone, sizeof(int));
-    }
-
-    internal static void EnableAcrylicBackdrop(IntPtr hwnd)
-    {
-        var fullClientFrame = new Margins { Left = -1, Right = -1, Top = -1, Bottom = -1 };
-        _ = DwmExtendFrameIntoClientArea(hwnd, ref fullClientFrame);
-
-        var corner = DwmWindowCornerRound;
-        _ = DwmSetWindowAttribute(hwnd, DwmwaWindowCornerPreference, ref corner, sizeof(int));
-
-        var backdrop = DwmSystemBackdropTransientWindow;
-        var backdropResult = DwmSetWindowAttribute(hwnd, DwmwaSystemBackdropType, ref backdrop, sizeof(int));
-        if (backdropResult == 0) return;
-
-        EnableWindows10AcrylicFallback(hwnd);
-    }
-
-    private static void EnableWindows10AcrylicFallback(IntPtr hwnd)
-    {
-        var policy = new AccentPolicy
-        {
-            AccentState = AccentEnableAcrylicBlurBehind,
-            AccentFlags = 2,
-            GradientColor = unchecked((int)0x80FAF8F8)
-        };
-        var policySize = Marshal.SizeOf<AccentPolicy>();
-        var policyPointer = Marshal.AllocHGlobal(policySize);
-        try
-        {
-            Marshal.StructureToPtr(policy, policyPointer, false);
-            var data = new WindowCompositionAttributeData
-            {
-                Attribute = WindowCompositionAttributeAccentPolicy,
-                Data = policyPointer,
-                SizeOfData = policySize
-            };
-            _ = SetWindowCompositionAttribute(hwnd, ref data);
-        }
-        finally
-        {
-            Marshal.FreeHGlobal(policyPointer);
-        }
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct Margins
-    {
-        internal int Left;
-        internal int Right;
-        internal int Top;
-        internal int Bottom;
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct AccentPolicy
-    {
-        internal int AccentState;
-        internal int AccentFlags;
-        internal int GradientColor;
-        internal int AnimationId;
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct WindowCompositionAttributeData
-    {
-        internal int Attribute;
-        internal IntPtr Data;
-        internal int SizeOfData;
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -255,11 +175,7 @@ internal static class NativeMethods
         internal IntPtr ExtraInfo;
     }
 
-    internal const uint CfText = 1;
-    internal const uint CfBitmap = 2;
     internal const uint CfDib = 8;
-    internal const uint CfUnicodeText = 13;
-    internal const uint CfHDrop = 15;
     internal const uint GmemMoveable = 0x0002;
 
     [DllImport("user32.dll", SetLastError = true)]

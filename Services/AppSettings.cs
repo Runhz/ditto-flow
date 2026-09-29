@@ -25,12 +25,6 @@ public sealed class AppSettings
         set => WriteString("AccentTheme", NormalizeChoice(value, "blue", "blue", "mint", "purple", "orange"));
     }
 
-    public string GlassStrength
-    {
-        get => ReadChoice("GlassStrength", "balanced", "clear", "balanced", "readable");
-        set => WriteString("GlassStrength", NormalizeChoice(value, "balanced", "clear", "balanced", "readable"));
-    }
-
     public string ListDensity
     {
         get => ReadChoice("ListDensity", "standard", "compact", "standard", "comfortable");
@@ -51,6 +45,37 @@ public sealed class AppSettings
 
     public bool IsProcessExcluded(string processName, string displayName)
         => MatchesExcludedApps(ExcludedApps, processName, displayName);
+
+    /// <summary>终端类程序默认只粘贴纯文本并去掉首尾空白，避免多余换行被当成回车直接执行命令。</summary>
+    internal const string DefaultTerminalApps = "WindowsTerminal, cmd, powershell, pwsh, conhost, mintty, wsl, OpenConsole";
+
+    public string PlainTextPasteApps
+    {
+        get => Convert.ToString(Registry.GetValue(FlowRegistryPath, "PlainTextPasteApps", DefaultTerminalApps)) ?? DefaultTerminalApps;
+        set => WriteString("PlainTextPasteApps", NormalizeExcludedApps(value));
+    }
+
+    public string TrimPasteApps
+    {
+        get => Convert.ToString(Registry.GetValue(FlowRegistryPath, "TrimPasteApps", DefaultTerminalApps)) ?? DefaultTerminalApps;
+        set => WriteString("TrimPasteApps", NormalizeExcludedApps(value));
+    }
+
+    public PasteRule ResolvePasteRule(string processName)
+    {
+        if (string.IsNullOrWhiteSpace(processName)) return PasteRule.None;
+        var rule = PasteRule.None;
+        if (MatchesExcludedApps(PlainTextPasteApps, processName, processName)) rule |= PasteRule.PlainText;
+        if (MatchesExcludedApps(TrimPasteApps, processName, processName)) rule |= PasteRule.Trim;
+        return rule;
+    }
+
+    /// <summary>图片离线文字识别（Windows 自带 OCR 引擎，子进程低优先级运行）。</summary>
+    public bool OcrEnabled
+    {
+        get => Convert.ToInt32(Registry.GetValue(FlowRegistryPath, "OcrEnabled", 1) ?? 1) != 0;
+        set => Registry.SetValue(FlowRegistryPath, "OcrEnabled", value ? 1 : 0, RegistryValueKind.DWord);
+    }
 
     public bool StartWithWindows
     {
@@ -105,4 +130,12 @@ public sealed class AppSettings
 
     private static void WriteString(string name, string value) =>
         Registry.SetValue(FlowRegistryPath, name, value, RegistryValueKind.String);
+}
+
+[Flags]
+public enum PasteRule
+{
+    None = 0,
+    PlainText = 1,
+    Trim = 2
 }

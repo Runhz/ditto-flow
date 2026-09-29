@@ -1,6 +1,7 @@
 using System.IO;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using DittoFlow.Models;
 
 namespace DittoFlow.Services;
 
@@ -64,6 +65,32 @@ public static class ImageCodec
         }
     }
 
+    /// <summary>列表缩略图的最长边像素（38px 显示框 × 最高 250% 缩放）。</summary>
+    public const int ThumbnailMaxSide = 96;
+
+    /// <summary>采集时预生成列表缩略图（几 KB 的 PNG），之后打开面板无需再读取、解码整张原图。</summary>
+    public static ClipThumbnail? CreateThumbnail(BitmapSource source)
+    {
+        if (source.PixelWidth <= 0 || source.PixelHeight <= 0) return null;
+        var longSide = Math.Max(source.PixelWidth, source.PixelHeight);
+        var scale = longSide > ThumbnailMaxSide ? (double)ThumbnailMaxSide / longSide : 1.0;
+        var small = RenderScaledCopy(source, scale);
+        return new ClipThumbnail(source.PixelWidth, source.PixelHeight, EncodePng(small));
+    }
+
+    public static ClipThumbnail? CreateThumbnail(byte[] bytes, bool isDib = false)
+    {
+        try
+        {
+            var frame = OpenFrame(bytes, isDib);
+            return frame is null ? null : CreateThumbnail(frame);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
     /// <summary>读取原始分辨率，只解析头部，不解码像素。</summary>
     public static (int Width, int Height) GetImageDimensions(byte[] bytes, bool isDib = false)
     {
@@ -89,9 +116,11 @@ public static class ImageCodec
         return decoder.Frames.Count > 0 ? decoder.Frames[0] : null;
     }
 
-    private static BitmapSource RenderScaledCopy(BitmapSource frame, int maxWidth)
+    private static BitmapSource RenderScaledCopy(BitmapSource frame, int maxWidth) =>
+        RenderScaledCopy(frame, frame.PixelWidth > maxWidth ? (double)maxWidth / frame.PixelWidth : 1.0);
+
+    private static BitmapSource RenderScaledCopy(BitmapSource frame, double scale)
     {
-        var scale = frame.PixelWidth > maxWidth ? (double)maxWidth / frame.PixelWidth : 1.0;
         var result = CopyScaled(frame, PixelFormats.Pbgra32, scale, out var allAlphaZero);
         // GDI / Snipaste 的 32 位 DIB 第 4 字节是填充位（全 0），按 Alpha 解读会整张透明：改用 Bgr32 忽略该字节重来
         if (allAlphaZero) result = CopyScaled(frame, PixelFormats.Bgr32, scale, out _);
@@ -126,6 +155,46 @@ public static class ImageCodec
         {
             var frame = OpenFrame(bytes, isDib);
             return frame is null ? null : RenderScaledCopy(frame, maxWidth);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// OCR 输入：缩到最长边 maxSide 以内，输出 BGRA8 像素并合成到白底（透明截图里的黑字不会变成黑底黑字）。
+    /// </summary>
+    public static byte[]? DecodeForOcr(byte[] bytes, bool isDib, int maxSide, out int width, out int height)
+    {
+        width = height = 0;
+        try
+        {
+            var frame = OpenFrame(bytes, isDib);
+            if (frame is null || frame.PixelWidth <= 0 || frame.PixelHeight <= 0) return null;
+            var longSide = Math.Max(frame.PixelWidth, frame.PixelHeight);
+            var scaled = RenderScaledCopy(frame, longSide > maxSide ? (double)maxSide / longSide : 1.0);
+            width = scaled.PixelWidth;
+            height = scaled.PixelHeight;
+            var stride = width * 4;
+            var pixels = new byte[height * stride];
+            scaled.CopyPixels(pixels, stride, 0);
+            if (scaled.Format == PixelFormats.Pbgra32)
+            {
+                for (var i = 0; i < pixels.Length; i += 4)
+                {
+                    var background = 255 - pixels[i + 3];
+                    pixels[i] = (byte)Math.Min(255, pixels[i] + background);
+                    pixels[i + 1] = (byte)Math.Min(255, pixels[i + 1] + background);
+                    pixels[i + 2] = (byte)Math.Min(255, pixels[i + 2] + background);
+                    pixels[i + 3] = 255;
+                }
+            }
+            else
+            {
+                for (var i = 3; i < pixels.Length; i += 4) pixels[i] = 255;
+            }
+            return pixels;
         }
         catch
         {

@@ -26,7 +26,16 @@ public sealed class DittoMigrationService
         _disableLegacy = disableLegacy;
     }
 
-    public async Task<int> MigrateOnceAsync(int historyLimit, CancellationToken cancellationToken = default)
+    /// <summary>
+    /// 旧 Ditto 库一次性导入。整个过程在线程池执行，逐行流式读取、每 100 条提交一批，
+    /// 不再把全部记录和图片数据一次性读进内存；中途退出时依靠 legacy_id 唯一约束，下次续导不会重复。
+    /// </summary>
+    public Task<int> MigrateOnceAsync(int historyLimit, CancellationToken cancellationToken = default) =>
+        Task.Run(() => MigrateCoreAsync(historyLimit, cancellationToken), cancellationToken);
+
+    private const int BatchSize = 100;
+
+    private async Task<int> MigrateCoreAsync(int historyLimit, CancellationToken cancellationToken)
     {
         if (string.Equals(
                 await _repository.GetSettingAsync("ditto_migration_v1", cancellationToken),
@@ -41,7 +50,6 @@ public sealed class DittoMigrationService
         var sourcePath = ResolveLegacyDatabasePath();
         if (sourcePath is null) return 0;
         var metadata = await LoadLegacyMetadataAsync(cancellationToken);
-        var snapshots = new List<(ClipboardSnapshot Snapshot, long LegacyId, bool Favorite)>();
         var connectionString = new SqliteConnectionStringBuilder
         {
             DataSource = sourcePath,
@@ -58,37 +66,43 @@ public sealed class DittoMigrationService
             WHERE bIsGroup = 0
             ORDER BY lDate ASC, lID ASC;
             """;
-        var rows = new List<(long Id, string Text, long Date)>();
+
+        var imported = 0;
+        var batch = new List<(ClipboardSnapshot Snapshot, long LegacyId, bool Favorite)>(BatchSize);
         await using (var reader = await clipsCommand.ExecuteReaderAsync(cancellationToken))
         {
             while (await reader.ReadAsync(cancellationToken))
             {
-                rows.Add((reader.GetInt64(0), reader.GetString(1), reader.GetInt64(2)));
+                var id = reader.GetInt64(0);
+                var text = reader.GetString(1);
+                var date = reader.GetInt64(2);
+                var formats = await LoadLegacyFormatsAsync(connection, id, text, cancellationToken);
+                if (formats.Count == 0) continue;
+                var kind = formats.Any(item => item.Format == DataFormats.FileDrop)
+                    ? ClipKind.File
+                    : formats.Any(item => item.Format is "PNG" or "CF_DIB")
+                        ? ClipKind.Image
+                        : ClipboardMonitor.DetectTextKind(text);
+                metadata.TryGetValue(id, out var itemMetadata);
+                var source = string.IsNullOrWhiteSpace(itemMetadata.SourceApp) ? "Ditto 历史" : itemMetadata.SourceApp;
+                var snapshot = new ClipboardSnapshot(
+                    kind == ClipKind.Image ? string.Empty : text,
+                    kind,
+                    source,
+                    formats,
+                    DateTimeOffset.FromUnixTimeSeconds(date),
+                    ClipboardMonitor.ComputeHash(formats));
+                batch.Add((snapshot, id, itemMetadata.Favorite));
+                if (batch.Count >= BatchSize)
+                {
+                    imported += await _repository.ImportLegacyBatchAsync(batch, historyLimit, markComplete: false, cancellationToken);
+                    batch.Clear();
+                }
             }
         }
-
-        foreach (var row in rows)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            var formats = await LoadLegacyFormatsAsync(connection, row.Id, row.Text, cancellationToken);
-            if (formats.Count == 0) continue;
-            var kind = formats.Any(item => item.Format == DataFormats.FileDrop)
-                ? ClipKind.File
-                : formats.Any(item => item.Format is "PNG" or "CF_DIB")
-                    ? ClipKind.Image
-                    : ClipboardMonitor.DetectTextKind(row.Text);
-            metadata.TryGetValue(row.Id, out var itemMetadata);
-            var source = string.IsNullOrWhiteSpace(itemMetadata.SourceApp) ? "Ditto 历史" : itemMetadata.SourceApp;
-            var snapshot = new ClipboardSnapshot(
-                kind == ClipKind.Image ? string.Empty : row.Text,
-                kind,
-                source,
-                formats,
-                DateTimeOffset.FromUnixTimeSeconds(row.Date),
-                ClipboardMonitor.ComputeHash(formats));
-            snapshots.Add((snapshot, row.Id, itemMetadata.Favorite));
-        }
-        return await _repository.ImportLegacyBatchAsync(snapshots, historyLimit, cancellationToken);
+        // 最后一批（可能为空）负责写完成标记并按上限清理
+        imported += await _repository.ImportLegacyBatchAsync(batch, historyLimit, markComplete: true, cancellationToken);
+        return imported;
     }
 
     public static void DisableLegacyDitto()

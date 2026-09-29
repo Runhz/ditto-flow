@@ -48,7 +48,7 @@ public class PasteQueueManager : IDisposable
         InstallHook();
 
         // Write first item to clipboard
-        await _writer.CopyClipAsync(_items[0].Id);
+        await _writer.CopyItemAsync(_items[0]);
         StepChanged?.Invoke(1, _items.Count, _items[0]);
     }
 
@@ -118,7 +118,7 @@ public class PasteQueueManager : IDisposable
         if (_currentIndex < _items.Count)
         {
             var nextItem = _items[_currentIndex];
-            await _writer.CopyClipAsync(nextItem.Id);
+            await _writer.CopyItemAsync(nextItem);
             StepChanged?.Invoke(_currentIndex + 1, _items.Count, nextItem);
         }
         else

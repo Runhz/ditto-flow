@@ -47,7 +47,9 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     private Forms.NotifyIcon? _notifyIcon;
     private CancellationTokenSource? _searchCancellation;
     private ScrollViewer? _clipScrollViewer;
-    private DispatcherTimer? _foregroundTracker;
+    private IntPtr _foregroundHook;
+    private NativeMethods.WinEventProc? _foregroundHookProc; // 持有引用，防止回调委托被 GC 回收
+    private OcrService? _ocr;
     private IntPtr _windowHandle;
     private IntPtr _previousForeground;
     private DateTimeOffset _previousForegroundCapturedAt;
@@ -73,7 +75,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     private string _hotkeyLabel = "Ctrl + B";
     private string _hotkeyStatusText = "从当前应用打开面板";
     private string? _activeHotkeyId;
-    private double _rowHeight = 44;
+    private double _rowHeight = 56;
     private ClipItem? _selectedItem;
     private ClipItem? _currentPreviewItem;
     private DispatcherTimer? _toastTimer;
@@ -116,6 +118,8 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             new("只看文件", "type:file", "\uE8A5", "file"),
             new("只看常用", "is:pinned", "\uE718", "pinned"),
             new("只看收藏", "is:favorite", "\uE718", "favorite"),
+            new("片段模板", "{日期} {剪贴板} 变量", "\uE70B", "snippet"),
+            new("新建片段", "保存常用模板", "\uE710", "new-snippet"),
             new("暂停 / 恢复记录", "Ctrl+Space", "\uE83D", "recording"),
             new("刷新列表", "重新读取本地历史", "\uE72C", "refresh")
         ];
@@ -199,12 +203,13 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         _windowSource?.AddHook(WindowMessageHook);
         NativeMethods.AddClipboardFormatListener(_windowHandle);
         RegisterInitialHotkey();
-        _foregroundTracker = new DispatcherTimer(DispatcherPriority.Background)
-        {
-            Interval = TimeSpan.FromMilliseconds(250)
-        };
-        _foregroundTracker.Tick += TrackForegroundWindow;
-        _foregroundTracker.Start();
+        // 前台窗口切换由系统事件推送，取代每 250ms 轮询一次 GetForegroundWindow
+        _foregroundHookProc = OnForegroundChanged;
+        _foregroundHook = NativeMethods.SetWinEventHook(
+            NativeMethods.EventSystemForeground, NativeMethods.EventSystemForeground, IntPtr.Zero, _foregroundHookProc,
+            0, 0, NativeMethods.WineventOutOfContext | NativeMethods.WineventSkipOwnProcess);
+        _previousForeground = NativeMethods.GetForegroundWindow();
+        _previousForegroundCapturedAt = DateTimeOffset.UtcNow;
         InitializeTrayIcon();
         _runtimeInitialized = true;
         _ = InitializeDataAsync();
@@ -233,6 +238,13 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     {
         try
         {
+            // 旧库大量空闲页：首次运行先备份再压缩（只发生一次，之后由 auto_vacuum 增量回收）
+            var compact = await _repository.CompactIfNeededAsync();
+            if (compact.Compacted) App.LogDebug($"Compacted history.db {compact.BytesBefore} -> {compact.BytesAfter}");
+        }
+        catch (Exception exception) { App.LogDebug($"Compact failed: {exception.Message}"); }
+        try
+        {
             ResultSummary = "正在迁移历史…";
             await _migration.MigrateOnceAsync(_settings.HistoryLimit);
         }
@@ -243,6 +255,38 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         }
         await LoadFirstPageAsync(false);
         if (!IsVisible) TrimWorkingSet();
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await _repository.TrimAsync(_settings.HistoryLimit);
+                var filled = await _repository.BackfillPinyinAsync();
+                if (filled > 0)
+                {
+                    App.LogDebug($"Pinyin backfilled for {filled} clips");
+                    _ = Dispatcher.BeginInvoke(() => { if (!IsVisible) ScheduleIdleTrim(); });
+                }
+            }
+            catch (Exception exception) { App.LogDebug($"Background maintenance failed: {exception.Message}"); }
+        });
+        EnsureOcr()?.Schedule(TimeSpan.FromSeconds(20));
+    }
+
+    /// <summary>设置里关闭识别或系统不支持时返回 null。</summary>
+    private OcrService? EnsureOcr()
+    {
+        if (!_settings.OcrEnabled) return null;
+        if (_ocr is null)
+        {
+            _ocr = new OcrService(_repository);
+            _ocr.Recognized += (id, text) => Dispatcher.BeginInvoke(() =>
+            {
+                if (_currentPreviewItem?.Id == id && PreviewPanel.Visibility == Visibility.Visible) ShowOcrText(text);
+            });
+            // 识别时逐张读入原图，结束后按隐藏空闲策略整理一次，避免大数组长期占着内存
+            _ocr.BatchCompleted += () => Dispatcher.BeginInvoke(() => { if (!IsVisible) ScheduleIdleTrim(); });
+        }
+        return _ocr.IsAvailable ? _ocr : null;
     }
 
     public async void ShowPanel(IntPtr requestedForeground = default)
@@ -303,6 +347,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             && string.Equals(_loadedFilter, _filter, StringComparison.Ordinal))
         {
             foreach (var item in Items) item.RefreshRelativeTime();
+            AssignGroupHeaders(); // 跨过零点后“今天”要变成“昨天”
             SelectedItem ??= Items.FirstOrDefault();
             if (SelectedItem is not null) ClipList.ScrollIntoView(SelectedItem);
             if (_pendingRowEntrance) { _pendingRowEntrance = false; AnimateRowsEntrance(); }
@@ -324,7 +369,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         ApplyAppearanceSettings();
     }
 
-    public async Task RenderPreviewAsync(string outputPath, bool showSettings, bool showCustomSettings = false, bool showQuickLook = false, bool showQr = false, string? switchFilter = null)
+    public async Task RenderPreviewAsync(string outputPath, bool showSettings, string settingsPage = "general", bool showQuickLook = false, bool showQr = false, string? switchFilter = null, bool showSnippetEditor = false)
     {
         RootGlass.BeginAnimation(UIElement.OpacityProperty, null);
         WindowTranslate.BeginAnimation(TranslateTransform.YProperty, null);
@@ -351,7 +396,17 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             SettingsSheetScale.ScaleX = 1.0;
             SettingsSheetScale.ScaleY = 1.0;
             SynchronizeSettingsControls();
-            SelectSettingsPage(showCustomSettings, animate: false);
+            SelectSettingsPage(settingsPage, animate: false);
+        }
+        else if (showSnippetEditor)
+        {
+            var snippet = Items.FirstOrDefault(item => item.IsSnippet);
+            OpenSnippetEditor(snippet, animate: false);
+            if (snippet is null)
+            {
+                SnippetTitleBox.Text = "周报开头";
+                SnippetBodyBox.Text = "{日期} {星期} 工作周报\n本周完成：{剪贴板}";
+            }
         }
         else if (showQuickLook && Items.Count > 0)
         {
@@ -460,11 +515,32 @@ public partial class MainWindow : Window, INotifyPropertyChanged
 
     private void UpdateResultState()
     {
+        AssignGroupHeaders();
+        NewSnippetButton.Visibility = _filter == "snippet" ? Visibility.Visible : Visibility.Collapsed;
         ResultSummary = _nextCursor is null ? $"{_totalCount} 项" : $"已显示 {Items.Count} / {_totalCount} 项";
         var showEmpty = Items.Count == 0 && CommandPanel.Visibility != Visibility.Visible;
         var wasEmptyVisible = EmptyState.Visibility == Visibility.Visible;
         EmptyState.Visibility = showEmpty ? Visibility.Visible : Visibility.Collapsed;
         if (showEmpty && !wasEmptyVisible) AnimateEmptyState();
+    }
+
+    /// <summary>按“置顶 / 今天 / 昨天 / 更早”分组：只在每组第一行显示组标题。常用、片段筛选下全是同一类，不显示。</summary>
+    private void AssignGroupHeaders()
+    {
+        var grouped = _filter is not ("pinned" or "snippet");
+        var today = DateTime.Today;
+        string? previous = null;
+        foreach (var item in Items)
+        {
+            string? group = null;
+            if (grouped)
+            {
+                var day = item.CreatedAt.LocalDateTime.Date;
+                group = item.IsPinned ? "置顶" : day == today ? "今天" : day == today.AddDays(-1) ? "昨天" : "更早";
+            }
+            item.GroupHeader = group is not null && group != previous ? group : null;
+            previous = group;
+        }
     }
 
     // 空状态出现时：整体淡入上浮，图标弹性放大
@@ -494,16 +570,32 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         return IntPtr.Zero;
     }
 
-    private void TrackForegroundWindow(object? sender, EventArgs e)
+    private void OnForegroundChanged(IntPtr hook, uint eventType, IntPtr hwnd, int idObject, int idChild, uint threadId, uint time)
     {
-        if (IsVisible) return;
-        var foreground = NativeMethods.GetForegroundWindow();
-        if (foreground != IntPtr.Zero && foreground != _windowHandle)
-        {
-            _previousForeground = foreground;
-            _previousForegroundCapturedAt = DateTimeOffset.UtcNow;
-        }
+        if (IsVisible || hwnd == IntPtr.Zero || hwnd == _windowHandle) return;
+        _previousForeground = hwnd;
+        _previousForegroundCapturedAt = DateTimeOffset.UtcNow;
     }
+
+    private static string ProcessNameOf(IntPtr window)
+    {
+        try
+        {
+            if (window == IntPtr.Zero) return string.Empty;
+            NativeMethods.GetWindowThreadProcessId(window, out var processId);
+            if (processId == 0 || processId == Environment.ProcessId) return string.Empty;
+            using var process = Process.GetProcessById((int)processId);
+            return process.ProcessName;
+        }
+        catch { return string.Empty; }
+    }
+
+    /// <summary>目标程序的粘贴规则（设置里的“纯文本 / 去首尾空白”程序列表）。</summary>
+    private PasteRule CurrentPasteRule() => _settings.ResolvePasteRule(ProcessNameOf(_previousForeground));
+
+    /// <summary>列表只存 300 字前缀；粘贴、转换、预览前取完整正文。</summary>
+    private async Task<string> GetFullTextAsync(ClipItem item) =>
+        item.IsTextTruncated ? await _repository.GetTextAsync(item.Id) : item.Text;
 
     private async Task HandleClipboardUpdateAsync(string source, string processName)
     {
@@ -515,6 +607,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             var write = await _repository.AddSnapshotAsync(snapshot, _settings.HistoryLimit);
             _historyRevision++;
             _hasDeferredNewest = true;
+            if (write.IsNew && snapshot.Kind == ClipKind.Image) EnsureOcr()?.Schedule(TimeSpan.FromSeconds(4));
             if (!IsVisible) return;
             if (_isLoading) return;
             if (_filter != "all" || !string.IsNullOrWhiteSpace(CurrentQuery())) { _hasDeferredNewest = true; return; }
@@ -649,34 +742,6 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         }
     }
 
-    private void AnimateListTransition()
-    {
-        var fade = new System.Windows.Media.Animation.DoubleAnimation
-        {
-            From = 0.20,
-            To = 1.0,
-            Duration = TimeSpan.FromMilliseconds(220),
-            EasingFunction = new System.Windows.Media.Animation.CubicEase { EasingMode = System.Windows.Media.Animation.EasingMode.EaseOut }
-        };
-        var slide = new System.Windows.Media.Animation.DoubleAnimation
-        {
-            From = 8.0,
-            To = 0.0,
-            Duration = TimeSpan.FromMilliseconds(240),
-            EasingFunction = new System.Windows.Media.Animation.QuarticEase { EasingMode = System.Windows.Media.Animation.EasingMode.EaseOut }
-        };
-        var scale = new System.Windows.Media.Animation.DoubleAnimation
-        {
-            From = 0.985,
-            To = 1.0,
-            Duration = TimeSpan.FromMilliseconds(240),
-            EasingFunction = new System.Windows.Media.Animation.CubicEase { EasingMode = System.Windows.Media.Animation.EasingMode.EaseOut }
-        };
-        ClipList.BeginAnimation(UIElement.OpacityProperty, fade);
-        ClipListTranslate.BeginAnimation(TranslateTransform.YProperty, slide);
-        ClipListScale.BeginAnimation(ScaleTransform.ScaleYProperty, scale);
-    }
-
     private async void PasteButton_Click(object sender, RoutedEventArgs e)
     {
         if (sender is Button { DataContext: ClipItem item })
@@ -708,34 +773,21 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     private async Task PasteSelectedAsync()
     {
         var selectedItems = ClipList.SelectedItems.Cast<ClipItem>().ToList();
+        var rule = CurrentPasteRule();
         if (selectedItems.Count > 1)
         {
-            // Maintain visual display order (from top to bottom as shown in list)
+            // 按列表从上到下的顺序
             var ordered = Items.Where(it => selectedItems.Contains(it)).ToList();
             if (ordered.Count == 0) ordered = selectedItems;
 
             HidePanel();
             try
             {
-                // Check if all selected items are files
-                var fileItems = ordered.Where(it => it.Kind == ClipKind.File).ToList();
-                if (fileItems.Count == ordered.Count)
+                // 全部是文件：合并成一个多文件列表粘贴
+                if (ordered.All(it => it.Kind == ClipKind.File))
                 {
                     var filePaths = new List<string>();
-                    foreach (var f in fileItems)
-                    {
-                        var formats = await _repository.GetFormatsAsync(f.Id);
-                        var ff = formats.FirstOrDefault(fmt => fmt.Format == System.Windows.DataFormats.FileDrop);
-                        if (ff is not null)
-                        {
-                            var files = System.Text.Json.JsonSerializer.Deserialize<string[]>(ff.Data) ?? [];
-                            filePaths.AddRange(files.Where(File.Exists));
-                        }
-                        else if (File.Exists(f.Text) || Directory.Exists(f.Text))
-                        {
-                            filePaths.Add(f.Text);
-                        }
-                    }
+                    foreach (var f in ordered) filePaths.AddRange(await _repository.GetFilePathsAsync(f.Id));
                     if (filePaths.Count > 0)
                     {
                         await _writer.PasteFilesAsync(filePaths, _previousForeground);
@@ -743,11 +795,17 @@ public partial class MainWindow : Window, INotifyPropertyChanged
                     }
                 }
 
-                // Default: merge texts together (newline separated)
-                var texts = ordered.Select(x => x.Text).Where(t => !string.IsNullOrEmpty(t)).ToList();
+                // 其余情况：按换行合并正文（片段先展开变量）
+                var texts = new List<string>();
+                foreach (var item in ordered)
+                {
+                    var text = item.IsSnippet ? await _writer.ExpandSnippetAsync(item.Id) : await GetFullTextAsync(item);
+                    if (!string.IsNullOrEmpty(text)) texts.Add(text);
+                }
                 if (texts.Count > 0)
                 {
                     var merged = string.Join(Environment.NewLine, texts);
+                    if (rule.HasFlag(PasteRule.Trim)) merged = merged.Trim();
                     await _writer.PasteTextAsync(merged, _previousForeground);
                 }
             }
@@ -761,7 +819,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         var selected = SelectedItem ?? selectedItems.FirstOrDefault();
         if (selected is null) return;
         HidePanel();
-        try { await _writer.PasteClipAsync(selected.Id, _previousForeground); }
+        try { await _writer.PasteItemAsync(selected, _previousForeground, rule); }
         catch (Exception exception) { Debug.WriteLine(exception); }
     }
 
@@ -770,7 +828,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         var selected = SelectedItem;
         if (selected is null || !selected.IsTransformable || string.IsNullOrWhiteSpace(selected.Text)) return;
         HidePanel();
-        try { await _writer.PasteTextAsync(transform(selected.Text), _previousForeground); }
+        try { await _writer.PasteTextAsync(transform(await GetFullTextAsync(selected)), _previousForeground); }
         catch (Exception exception) { Debug.WriteLine(exception); }
     }
 
@@ -779,7 +837,12 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         var selected = SelectedItem;
         if (selected is null || !selected.IsTransformable || string.IsNullOrEmpty(selected.Text)) return;
         HidePanel();
-        try { await _writer.PasteTextAsync(selected.Text, _previousForeground); }
+        try
+        {
+            var text = selected.IsSnippet ? await _writer.ExpandSnippetAsync(selected.Id) : await GetFullTextAsync(selected);
+            if (CurrentPasteRule().HasFlag(PasteRule.Trim)) text = text.Trim();
+            await _writer.PasteTextAsync(text, _previousForeground);
+        }
         catch (Exception exception) { Debug.WriteLine(exception); }
     }
 
@@ -915,7 +978,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         }
     }
 
-    private void ClipList_PreviewMouseMove(object sender, System.Windows.Input.MouseEventArgs e)
+    private async void ClipList_PreviewMouseMove(object sender, System.Windows.Input.MouseEventArgs e)
     {
         if (e.LeftButton != MouseButtonState.Pressed || _isDragging) return;
 
@@ -958,35 +1021,39 @@ public partial class MainWindow : Window, INotifyPropertyChanged
 
                 foreach (var item in itemsToDrag)
                 {
-                    if (item.Kind == ClipKind.File && (File.Exists(item.Text) || Directory.Exists(item.Text)))
+                    if (item.Kind == ClipKind.File)
                     {
-                        filePaths.Add(item.Text);
+                        // 多文件记录的正文是换行拼接的路径，必须取真实路径列表逐个校验
+                        foreach (var path in await _repository.GetFilePathsAsync(item.Id))
+                        {
+                            if (File.Exists(path) || Directory.Exists(path)) filePaths.Add(path);
+                        }
+                        continue;
                     }
-                    else if (item.Kind == ClipKind.Image)
+                    if (item.Kind == ClipKind.Image)
                     {
                         var cacheDir = Path.Combine(Path.GetTempPath(), "DittoFlow", "DragCache");
                         Directory.CreateDirectory(cacheDir);
                         var tempFile = Path.Combine(cacheDir, $"drag_{item.Id}.png");
                         if (!File.Exists(tempFile))
                         {
-                            var imgData = _repository.GetImageData(item.Id);
+                            var imgData = await _repository.GetImageDataAsync(item.Id);
                             if (imgData is not null)
                             {
                                 var pngBytes = imgData.Format == "CF_DIB" ? ImageCodec.CreatePngFromDib(imgData.Data) : imgData.Data;
-                                if (pngBytes.Length > 0)
-                                {
-                                    File.WriteAllBytes(tempFile, pngBytes);
-                                }
+                                if (pngBytes.Length > 0) await File.WriteAllBytesAsync(tempFile, pngBytes);
                             }
                         }
                         if (File.Exists(tempFile)) filePaths.Add(tempFile);
+                        continue;
                     }
 
-                    if (!string.IsNullOrEmpty(item.Text))
-                    {
-                        texts.Add(item.Text);
-                    }
+                    var text = item.IsSnippet ? await _writer.ExpandSnippetAsync(item.Id) : await GetFullTextAsync(item);
+                    if (!string.IsNullOrEmpty(text)) texts.Add(text);
                 }
+
+                // 读库期间用户已松开鼠标：不再发起拖放
+                if (Mouse.LeftButton != MouseButtonState.Pressed) return;
 
                 // 1. 文件/图片支持拖入资源管理器或聊天窗口
                 if (filePaths.Count > 0)
@@ -1122,12 +1189,11 @@ public partial class MainWindow : Window, INotifyPropertyChanged
 
     private async void MergeFormatMenu_Click(object sender, RoutedEventArgs e)
     {
-        var selected = ClipList.SelectedItems.OfType<ClipItem>().OrderBy(x => x.RowNumber).Select(x => x.Text).ToList();
-        if (selected.Count == 0 && SelectedItem is not null)
-        {
-            selected.Add(SelectedItem.Text);
-        }
-        if (selected.Count == 0) return;
+        var sources = ClipList.SelectedItems.OfType<ClipItem>().OrderBy(x => x.RowNumber).ToList();
+        if (sources.Count == 0 && SelectedItem is not null) sources.Add(SelectedItem);
+        if (sources.Count == 0) return;
+        var selected = new List<string>();
+        foreach (var source in sources) selected.Add(await GetFullTextAsync(source));
 
         string tag = (sender as MenuItem)?.Tag as string ?? "DoubleLine";
         string merged = tag switch
@@ -1158,7 +1224,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     private async void FormatToolMenu_Click(object sender, RoutedEventArgs e)
     {
         if (sender is not MenuItem { Tag: string tag } || SelectedItem is null) return;
-        var text = SelectedItem.Text;
+        var text = await GetFullTextAsync(SelectedItem);
         if (string.IsNullOrEmpty(text)) return;
 
         string result = tag switch
@@ -1258,7 +1324,9 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             await CopySelectedAsync();
             return;
         }
-        var merged = TextTransforms.MergeTexts(selectedItems.Select(x => x.Text));
+        var texts = new List<string>();
+        foreach (var item in Items.Where(selectedItems.Contains)) texts.Add(await GetFullTextAsync(item));
+        var merged = TextTransforms.MergeTexts(texts);
         await _writer.CopyTextAsync(merged);
         ShowToast($"✨ 已合并复制 {selectedItems.Count} 条记录");
     }
@@ -1267,8 +1335,8 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     {
         var selected = SelectedItem;
         if (selected is null) return;
-        await _writer.CopyClipAsync(selected.Id);
-        ShowToast("已复制到剪贴板");
+        await _writer.CopyItemAsync(selected);
+        ShowToast(selected.IsSnippet ? "已展开片段并复制" : "已复制到剪贴板");
     }
 
     private void ClosePreviewButton_Click(object sender, RoutedEventArgs e) => ClosePreviewAnimated();
@@ -1327,6 +1395,8 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             CopyPlainTextButton.Visibility = Visibility.Collapsed;
             ToggleQrOverlayButton.Visibility = Visibility.Collapsed;
             QrCodeDetectedBanner.Visibility = Visibility.Collapsed;
+            ShowOcrText(null);
+            _ = LoadOcrTextAsync(item);
 
             var imgData = await _repository.GetImageDataAsync(item.Id);
             if (imgData is not null)
@@ -1337,7 +1407,8 @@ public partial class MainWindow : Window, INotifyPropertyChanged
                 var bmp = await Task.Run(() => ImageCodec.DecodePreview(imgData.Data, isDib, previewPixels));
                 if (_currentPreviewItem?.Id != item.Id) return;
                 LargeImagePreview.Source = bmp;
-                var (w, h) = ImageCodec.GetImageDimensions(imgData.Data, isDib);
+                var (w, h) = await Task.Run(() => ImageCodec.GetImageDimensions(imgData.Data, isDib));
+                if (_currentPreviewItem?.Id != item.Id) return;
                 var sizeStr = ImageCodec.FormatFileSize(imgData.Data.Length);
                 ImageDetailInfo.Text = $"{w} × {h} · {sizeStr}";
 
@@ -1373,33 +1444,35 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             QrCodeDetectedBanner.Visibility = Visibility.Collapsed;
 
             item.IsMasked = false;
-            PreviewTextBox.Text = item.Text;
+            var fullText = await GetFullTextAsync(item);
+            if (_currentPreviewItem?.Id != item.Id) return;
+            PreviewTextBox.Text = fullText;
 
             // Smart Format inspection
-            if (TextTransforms.IsJson(item.Text))
+            if (TextTransforms.IsJson(fullText))
             {
                 JsonBanner.Visibility = Visibility.Visible;
                 FormatActionBanner.Visibility = Visibility.Collapsed;
             }
-            else if (TextTransforms.IsBase64(item.Text))
+            else if (TextTransforms.IsBase64(fullText))
             {
                 JsonBanner.Visibility = Visibility.Collapsed;
                 FormatActionBanner.Visibility = Visibility.Visible;
                 FormatActionHint.Text = "🔐 检测到 Base64 编码数据";
                 FormatActionQuickText.Text = "Base64 解码并复制";
-                _currentQuickFormatAction = () => TextTransforms.Base64Decode(item.Text);
+                _currentQuickFormatAction = () => TextTransforms.Base64Decode(fullText);
             }
-            else if (TextTransforms.IsUrlEncoded(item.Text))
+            else if (TextTransforms.IsUrlEncoded(fullText))
             {
                 JsonBanner.Visibility = Visibility.Collapsed;
                 FormatActionBanner.Visibility = Visibility.Visible;
                 FormatActionHint.Text = "🔗 检测到 URL 编码字符 (%xx)";
                 FormatActionQuickText.Text = "URL 解码并复制";
-                _currentQuickFormatAction = () => TextTransforms.UrlDecode(item.Text);
+                _currentQuickFormatAction = () => TextTransforms.UrlDecode(fullText);
             }
-            else if (TextTransforms.IsUnixTimestamp(item.Text, out var ts, out var isMs))
+            else if (TextTransforms.IsUnixTimestamp(fullText, out _, out _))
             {
-                var dateStr = TextTransforms.TimestampToDate(item.Text);
+                var dateStr = TextTransforms.TimestampToDate(fullText);
                 JsonBanner.Visibility = Visibility.Collapsed;
                 FormatActionBanner.Visibility = Visibility.Visible;
                 FormatActionHint.Text = $"⏰ Unix 时间戳 ➔ {dateStr}";
@@ -1415,7 +1488,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             _selectedTokenChips.Clear();
             UpdateTokenSelectionBar();
             WordChipsPanel.Children.Clear();
-            var tokens = SmartTokenizer.Tokenize(item.Text);
+            var tokens = SmartTokenizer.Tokenize(fullText);
             if (tokens.Count > 0)
             {
                 TokenizerContainer.Visibility = Visibility.Visible;
@@ -1467,6 +1540,187 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         };
         PreviewSheetScale.BeginAnimation(ScaleTransform.ScaleXProperty, scale);
         PreviewSheetScale.BeginAnimation(ScaleTransform.ScaleYProperty, scale);
+    }
+
+    private long? _editingSnippetId;
+
+    private void NewSnippetButton_Click(object sender, RoutedEventArgs e) => OpenSnippetEditor(null);
+
+    /// <summary>右键：片段 → 编辑；普通文本 → 以其正文新建片段。</summary>
+    private async void SnippetMenu_Click(object sender, RoutedEventArgs e)
+    {
+        var item = SelectedItem;
+        if (item is null) { OpenSnippetEditor(null); return; }
+        if (item.IsSnippet) { OpenSnippetEditor(item); return; }
+        if (item.Kind is ClipKind.Image or ClipKind.File) { ShowToast("图片和文件不能存为片段模板"); return; }
+        OpenSnippetEditor(null);
+        SnippetBodyBox.Text = await GetFullTextAsync(item);
+        SnippetBodyBox.CaretIndex = SnippetBodyBox.Text.Length;
+    }
+
+    private void OpenSnippetEditor(ClipItem? snippet, bool animate = true)
+    {
+        _editingSnippetId = snippet?.Id;
+        SnippetEditorTitle.Text = snippet is null ? "新建片段模板" : "编辑片段模板";
+        DeleteSnippetButton.Visibility = snippet is null ? Visibility.Collapsed : Visibility.Visible;
+        SnippetTitleBox.Text = snippet?.Title ?? string.Empty;
+        SnippetBodyBox.Text = snippet?.Text ?? string.Empty;
+        if (snippet is { IsTextTruncated: true })
+        {
+            var id = snippet.Id;
+            _ = _repository.GetTextAsync(id).ContinueWith(t =>
+            {
+                if (t.IsCompletedSuccessfully && _editingSnippetId == id) SnippetBodyBox.Text = t.Result;
+            }, TaskScheduler.FromCurrentSynchronizationContext());
+        }
+        BuildSnippetVariableChips();
+        UpdateSnippetEditorState();
+        SnippetEditorPanel.Visibility = Visibility.Visible;
+        if (animate)
+        {
+            var ease = new System.Windows.Media.Animation.CubicEase { EasingMode = System.Windows.Media.Animation.EasingMode.EaseOut };
+            SnippetEditorPanel.BeginAnimation(UIElement.OpacityProperty, new System.Windows.Media.Animation.DoubleAnimation(0.0, 1.0, new Duration(TimeSpan.FromMilliseconds(180))) { EasingFunction = ease });
+            SnippetSheetTranslate.BeginAnimation(TranslateTransform.YProperty, new System.Windows.Media.Animation.DoubleAnimation(16.0, 0.0, new Duration(TimeSpan.FromMilliseconds(220))) { EasingFunction = ease });
+            var scale = new System.Windows.Media.Animation.DoubleAnimation(0.96, 1.0, new Duration(TimeSpan.FromMilliseconds(220))) { EasingFunction = ease };
+            SnippetSheetScale.BeginAnimation(ScaleTransform.ScaleXProperty, scale);
+            SnippetSheetScale.BeginAnimation(ScaleTransform.ScaleYProperty, scale);
+        }
+        else
+        {
+            SnippetEditorPanel.BeginAnimation(UIElement.OpacityProperty, null);
+            SnippetEditorPanel.Opacity = 1.0;
+        }
+        Dispatcher.BeginInvoke(() => (snippet is null ? SnippetBodyBox : SnippetTitleBox).Focus(), DispatcherPriority.Input);
+    }
+
+    private void BuildSnippetVariableChips()
+    {
+        if (SnippetVariablePanel.Children.Count > 0) return;
+        foreach (var (token, description) in SnippetExpander.Variables)
+        {
+            var chip = new Button
+            {
+                Content = token,
+                Tag = token,
+                ToolTip = description,
+                Style = (Style)FindResource("GlassButton"),
+                Padding = new Thickness(8, 2, 8, 2),
+                Margin = new Thickness(0, 0, 6, 6),
+                FontSize = 10.5
+            };
+            System.Windows.Automation.AutomationProperties.SetName(chip, $"插入变量 {token}");
+            chip.Click += (_, _) => InsertSnippetVariable(token);
+            SnippetVariablePanel.Children.Add(chip);
+        }
+    }
+
+    private void InsertSnippetVariable(string token)
+    {
+        var caret = SnippetBodyBox.SelectionStart;
+        SnippetBodyBox.SelectedText = token;
+        SnippetBodyBox.SelectionLength = 0;
+        SnippetBodyBox.CaretIndex = caret + token.Length;
+        SnippetBodyBox.Focus();
+    }
+
+    private void SnippetEditor_TextChanged(object sender, TextChangedEventArgs e) => UpdateSnippetEditorState();
+
+    private void UpdateSnippetEditorState()
+    {
+        if (SnippetBodyBox is null || SnippetTitleBox is null) return;
+        SnippetTitlePlaceholder.Visibility = SnippetTitleBox.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+        SnippetBodyPlaceholder.Visibility = SnippetBodyBox.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+        SaveSnippetButton.IsEnabled = !string.IsNullOrWhiteSpace(SnippetBodyBox.Text);
+        // 预览不读真实剪贴板（避免编辑时反复访问剪贴板），用占位文字代替
+        var preview = SnippetExpander.Expand(SnippetBodyBox.Text, DateTime.Now, () => "〈剪贴板内容〉")
+            .Replace("\r\n", " ⏎ ").Replace("\n", " ⏎ ");
+        SnippetPreviewText.Text = preview.Length == 0 ? "展开预览：" : "展开预览：" + preview;
+    }
+
+    private void CloseSnippetEditor_Click(object sender, RoutedEventArgs e) => CloseSnippetEditor();
+
+    private void CloseSnippetEditor()
+    {
+        if (SnippetEditorPanel.Visibility != Visibility.Visible) return;
+        var fade = new System.Windows.Media.Animation.DoubleAnimation(1.0, 0.0, new Duration(TimeSpan.FromMilliseconds(140)));
+        fade.Completed += (_, _) =>
+        {
+            SnippetEditorPanel.Visibility = Visibility.Collapsed;
+            SnippetEditorPanel.BeginAnimation(UIElement.OpacityProperty, null);
+            SnippetEditorPanel.Opacity = 1.0;
+        };
+        SnippetEditorPanel.BeginAnimation(UIElement.OpacityProperty, fade);
+        SnippetSheetTranslate.BeginAnimation(TranslateTransform.YProperty, new System.Windows.Media.Animation.DoubleAnimation(0.0, 10.0, new Duration(TimeSpan.FromMilliseconds(140))));
+        SearchBox.Focus();
+    }
+
+    private async void SaveSnippetButton_Click(object sender, RoutedEventArgs e) => await SaveSnippetAsync();
+
+    private async Task SaveSnippetAsync()
+    {
+        var body = SnippetBodyBox.Text;
+        if (string.IsNullOrWhiteSpace(body)) return;
+        var isNew = _editingSnippetId is null;
+        try
+        {
+            var id = await _repository.SaveSnippetAsync(_editingSnippetId, SnippetTitleBox.Text.Trim(), body);
+            _editingSnippetId = id;
+            _historyRevision++;
+            CloseSnippetEditor();
+            ShowToast(isNew ? "✨ 已保存为片段模板" : "片段模板已更新");
+            if (_filter != "snippet")
+            {
+                _filter = "snippet";
+                SectionTitle = FilterTitle(_filter);
+                SelectFilterChip(_filter);
+            }
+            await LoadFirstPageAsync(false);
+            SelectedItem = Items.FirstOrDefault(item => item.Id == id) ?? SelectedItem;
+        }
+        catch (Exception exception)
+        {
+            App.LogDebug($"Save snippet failed: {exception}");
+            ShowToast("片段保存失败", "\uE783");
+        }
+    }
+
+    private async void DeleteSnippetButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_editingSnippetId is not { } id) return;
+        await _repository.DeleteAsync(id);
+        _editingSnippetId = null;
+        _historyRevision++;
+        CloseSnippetEditor();
+        ShowToast("已删除片段模板");
+        await LoadFirstPageAsync(false);
+    }
+
+    private async Task LoadOcrTextAsync(ClipItem item)
+    {
+        try
+        {
+            var text = await _repository.GetOcrTextAsync(item.Id);
+            if (_currentPreviewItem?.Id != item.Id) return;
+            if (!string.IsNullOrWhiteSpace(text)) ShowOcrText(text);
+            else if (text is null && _settings.OcrEnabled) EnsureOcr()?.Schedule(TimeSpan.FromMilliseconds(200));
+        }
+        catch (Exception exception) { Debug.WriteLine(exception); }
+    }
+
+    /// <summary>图片预览下方的“识别文字”区；null 或空白时隐藏。</summary>
+    private void ShowOcrText(string? text)
+    {
+        var hasText = !string.IsNullOrWhiteSpace(text);
+        OcrTextPanel.Visibility = hasText ? Visibility.Visible : Visibility.Collapsed;
+        OcrTextBox.Text = hasText ? text : string.Empty;
+    }
+
+    private async void CopyOcrTextButton_Click(object sender, RoutedEventArgs e)
+    {
+        var text = OcrTextBox.SelectionLength > 0 ? OcrTextBox.SelectedText : OcrTextBox.Text;
+        if (string.IsNullOrWhiteSpace(text)) return;
+        await _writer.CopyTextAsync(text);
+        ShowToast("已复制识别出的文字");
     }
 
     private readonly List<Border> _selectedTokenChips = [];
@@ -1738,7 +1992,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     {
         if (_currentPreviewItem is not null)
         {
-            var formatted = TextTransforms.FormatJson(_currentPreviewItem.Text);
+            var formatted = TextTransforms.FormatJson(PreviewTextBox.Text);
             PreviewTextBox.Text = formatted;
             await _writer.CopyTextAsync(formatted);
             ShowToast("✨ JSON 已美化排版并复制");
@@ -1780,7 +2034,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     {
         if (_currentPreviewItem is not null)
         {
-            await _writer.CopyClipAsync(_currentPreviewItem.Id);
+            await _writer.CopyItemAsync(_currentPreviewItem);
             ShowToast("已复制原格式数据");
         }
     }
@@ -1889,7 +2143,6 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         SelectedItem = item;
         await PasteSelectedAsync();
     }
-    private void ClipList_SelectionChanged(object sender, SelectionChangedEventArgs e) { }
 
     private double _targetScrollOffset = -1;
     private bool _isScrollTickerRunning;
@@ -1980,7 +2233,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         {
             try
             {
-                var thumb = await DecodeThumbnailOffThreadAsync(item.Id);
+                var thumb = await DecodeThumbnailOffThreadAsync(item);
                 if (thumb is not null) item.Thumbnail = thumb;
             }
             catch (Exception exception)
@@ -1999,24 +2252,48 @@ public partial class MainWindow : Window, INotifyPropertyChanged
 
     private async Task LoadThumbnailAsync(ClipItem item)
     {
-        var thumb = await DecodeThumbnailOffThreadAsync(item.Id);
+        var thumb = await DecodeThumbnailOffThreadAsync(item);
         if (thumb is not null) item.Thumbnail = thumb;
     }
 
-    /// <summary>读库 + 解码都在线程池完成，只把已 Freeze 的小图交回 UI 线程，滚动/唤出时不再卡顿。</summary>
-    private Task<BitmapSource?> DecodeThumbnailOffThreadAsync(long clipId)
+    /// <summary>
+    /// 优先读取采集时存下的 96px 小图（几 KB）；旧记录没有时才读原图解码一次，并把小图写回库，下次直接命中。
+    /// 读库和解码都在线程池，只把已 Freeze 的位图交回 UI 线程。
+    /// </summary>
+    private Task<BitmapSource?> DecodeThumbnailOffThreadAsync(ClipItem item)
     {
-        // 缩略图显示 38px，按当前 DPI 解码到刚好够用的像素，避免放大发虚也不浪费内存
-        var pixelWidth = (int)Math.Ceiling(38 * VisualTreeHelper.GetDpi(this).DpiScaleX) + 2;
+        var clipId = item.Id;
         return Task.Run(async () =>
         {
+            var stored = await _repository.GetThumbnailAsync(clipId).ConfigureAwait(false);
+            if (stored is not null)
+            {
+                var small = ImageCodec.DecodeThumbnail(stored.Data, false, ImageCodec.ThumbnailMaxSide);
+                if (small is not null)
+                {
+                    _ = Dispatcher.BeginInvoke(() => item.SetImageSize(stored.SourceWidth, stored.SourceHeight));
+                    return small;
+                }
+            }
+
             var image = await _repository.GetImageDataAsync(clipId).ConfigureAwait(false);
-            return image is null ? null : ImageCodec.DecodeThumbnail(image.Data, image.Format == "CF_DIB", pixelWidth);
+            if (image is null) return null;
+            var created = ImageCodec.CreateThumbnail(image.Data, image.Format == "CF_DIB");
+            if (created is null) return null;
+            await _repository.SaveThumbnailAsync(clipId, created).ConfigureAwait(false);
+            _ = Dispatcher.BeginInvoke(() => item.SetImageSize(created.SourceWidth, created.SourceHeight));
+            return ImageCodec.DecodeThumbnail(created.Data, false, ImageCodec.ThumbnailMaxSide);
         });
     }
 
     private async void Window_PreviewKeyDown(object sender, System.Windows.Input.KeyEventArgs e)
     {
+        if (SnippetEditorPanel.Visibility == Visibility.Visible)
+        {
+            if (e.Key == Key.Escape) { CloseSnippetEditor(); e.Handled = true; }
+            else if (e.Key == Key.S && Keyboard.Modifiers == ModifierKeys.Control) { e.Handled = true; await SaveSnippetAsync(); }
+            return; // 编辑器里的回车、Ctrl+C 等交给文本框
+        }
         if (e.Key == Key.Escape)
         {
             if (QrCodeOverlay.Visibility == Visibility.Visible) { QrCodeOverlay.Visibility = Visibility.Collapsed; }
@@ -2142,6 +2419,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         {
             case "recording": ToggleRecording(); ClearCommandMode(); break;
             case "refresh": ClearCommandMode(); await LoadFirstPageAsync(true); break;
+            case "new-snippet": ClearCommandMode(); OpenSnippetEditor(null); break;
             default:
                 _filter = command.Key;
                 SectionTitle = FilterTitle(command.Key);
@@ -2173,7 +2451,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             CloseSettingsAnimated();
             return;
         }
-        ShowSettingsAnimated(custom: false);
+        ShowSettingsAnimated();
     }
     private void CloseSettingsButton_Click(object sender, RoutedEventArgs e) => CloseSettingsAnimated();
     private async void RefreshHistoryButton_Click(object sender, RoutedEventArgs e)
@@ -2211,7 +2489,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     private void SettingsTab_Checked(object sender, RoutedEventArgs e)
     {
         if (_suppressSettingsChange || !IsLoaded || sender is not RadioButton { Tag: string page }) return;
-        SelectSettingsPage(string.Equals(page, "custom", StringComparison.Ordinal), animate: true);
+        SelectSettingsPage(page, animate: true);
     }
     private void AccentTheme_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
@@ -2320,7 +2598,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         var elapsed = (DateTimeOffset.UtcNow - _lastShownAt).TotalMilliseconds;
         App.LogDebug($"Window_Deactivated called, elapsed={elapsed:F0}ms");
         if (elapsed < 450) return;
-        if (!_keepVisibleForQa && !Environment.GetCommandLineArgs().Contains("--qa", StringComparer.OrdinalIgnoreCase) && SettingsPanel.Visibility != Visibility.Visible)
+        if (!_keepVisibleForQa && !Environment.GetCommandLineArgs().Contains("--qa", StringComparer.OrdinalIgnoreCase) && SettingsPanel.Visibility != Visibility.Visible && SnippetEditorPanel.Visibility != Visibility.Visible)
             Dispatcher.BeginInvoke(() => HidePanel(false), DispatcherPriority.Background);
     }
     private void Window_Closing(object? sender, CancelEventArgs e)
@@ -2330,7 +2608,8 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         {
             _pasteQueue?.Dispose();
             _pasteHud?.Close();
-            _foregroundTracker?.Stop();
+            if (_foregroundHook != IntPtr.Zero) { NativeMethods.UnhookWinEvent(_foregroundHook); _foregroundHook = IntPtr.Zero; }
+            _ocr?.Dispose();
             NativeMethods.UnregisterHotKey(_windowHandle, HotkeyId); NativeMethods.RemoveClipboardFormatListener(_windowHandle); _windowSource?.RemoveHook(WindowMessageHook);
         }
         _notifyIcon?.Dispose();
@@ -2351,6 +2630,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         SettingsSheetTranslate.Y = 0;
         SettingsSheetScale.ScaleX = 1.0;
         SettingsSheetScale.ScaleY = 1.0;
+        SnippetEditorPanel.Visibility = Visibility.Collapsed;
         CommandPanel.Visibility = Visibility.Collapsed;
         RootGlass.BeginAnimation(UIElement.OpacityProperty, null);
         WindowTranslate.BeginAnimation(TranslateTransform.YProperty, null);
@@ -2691,18 +2971,11 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         return false;
     }
 
-    internal static byte ResolveGlassAlpha(string strength) => strength switch
-    {
-        "clear" => 0x48,
-        "readable" => 0x98,
-        _ => 0x6C
-    };
-
     internal static double ResolveRowHeight(string density) => density switch
     {
-        "compact" => 40,
-        "comfortable" => 50,
-        _ => 44
+        "compact" => 46,
+        "comfortable" => 64,
+        _ => 56
     };
 
     internal static string? ResolveHotkeyLabel(string id) => HotkeyOptions.TryGetValue(id, out var option) ? option.Label : null;
@@ -2717,14 +2990,58 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             SelectComboItem(ListDensityBox, _settings.ListDensity);
             SelectComboItem(HotkeyBox, _activeHotkeyId ?? _settings.Hotkey);
             ExcludedAppsBox.Text = _settings.ExcludedApps;
+            PlainTextAppsBox.Text = _settings.PlainTextPasteApps;
+            TrimAppsBox.Text = _settings.TrimPasteApps;
+            OcrEnabledToggle.IsChecked = _settings.OcrEnabled;
+            UpdateOcrStatusText();
         }
         finally { _suppressSettingsChange = false; }
     }
 
-    private void ShowSettingsAnimated(bool custom = false)
+    private void UpdateOcrStatusText()
+    {
+        OcrStatusText.Text = !_settings.OcrEnabled
+            ? "已关闭：新截图不再识别，已识别的文字仍可搜索"
+            : _ocr is { IsAvailable: false }
+                ? "当前系统没有可用的 OCR 语言包（设置 → 时间和语言 → 语言 中添加）"
+                : "系统自带引擎，本机离线；识别后可直接搜索截图里的文字";
+    }
+
+    private void OcrEnabledToggle_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_suppressSettingsChange || !_settingsControlsReady) return;
+        _settings.OcrEnabled = OcrEnabledToggle.IsChecked == true;
+        if (_settings.OcrEnabled) EnsureOcr()?.Schedule(TimeSpan.FromSeconds(1));
+        else _ocr?.Dispose();
+        if (!_settings.OcrEnabled) _ocr = null;
+        UpdateOcrStatusText();
+    }
+
+    private void PasteRuleApps_LostFocus(object sender, RoutedEventArgs e) => SavePasteRuleApps();
+
+    private void SavePasteRuleApps()
+    {
+        if (!_settingsControlsReady) return;
+        _settings.PlainTextPasteApps = PlainTextAppsBox.Text;
+        _settings.TrimPasteApps = TrimAppsBox.Text;
+        PlainTextAppsBox.Text = _settings.PlainTextPasteApps;
+        TrimAppsBox.Text = _settings.TrimPasteApps;
+    }
+
+    private void ResetRulesSettingsButton_Click(object sender, RoutedEventArgs e)
+    {
+        _settings.PlainTextPasteApps = AppSettings.DefaultTerminalApps;
+        _settings.TrimPasteApps = AppSettings.DefaultTerminalApps;
+        _settings.OcrEnabled = true;
+        SynchronizeSettingsControls();
+        EnsureOcr()?.Schedule(TimeSpan.FromSeconds(1));
+        ShowToast("粘贴与识别设置已恢复默认");
+    }
+
+    private void ShowSettingsAnimated(string page = "general")
     {
         SynchronizeSettingsControls();
-        SelectSettingsPage(custom, animate: false);
+        SelectSettingsPage(page, animate: false);
         SettingsPanel.Visibility = Visibility.Visible;
 
         var fadeIn = new System.Windows.Media.Animation.DoubleAnimation(0.0, 1.0, new Duration(TimeSpan.FromMilliseconds(180)))
@@ -2774,18 +3091,23 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         SettingsSheetTranslate.BeginAnimation(TranslateTransform.YProperty, slideDown);
     }
 
-    private void SelectSettingsPage(bool custom, bool animate = true)
+    private void SelectSettingsPage(string page, bool animate = true)
     {
-        var targetContent = custom ? CustomSettingsContent : GeneralSettingsContent;
-        var hideContent = custom ? GeneralSettingsContent : CustomSettingsContent;
-        var targetActions = custom ? CustomSettingsActions : GeneralSettingsActions;
-        var hideActions = custom ? GeneralSettingsActions : CustomSettingsActions;
-        var targetTranslate = custom ? CustomContentTranslate : GeneralContentTranslate;
-
-        hideContent.Visibility = Visibility.Collapsed;
-        hideActions.Visibility = Visibility.Collapsed;
-        targetContent.Visibility = Visibility.Visible;
-        targetActions.Visibility = Visibility.Visible;
+        var pages = new (string Key, FrameworkElement Content, FrameworkElement Actions, TranslateTransform Translate, RadioButton Tab)[]
+        {
+            ("general", GeneralSettingsContent, GeneralSettingsActions, GeneralContentTranslate, GeneralSettingsTab),
+            ("custom", CustomSettingsContent, CustomSettingsActions, CustomContentTranslate, CustomSettingsTab),
+            ("rules", RulesSettingsContent, RulesSettingsActions, RulesContentTranslate, RulesSettingsTab)
+        };
+        var targetIndex = Math.Max(0, Array.FindIndex(pages, candidate => candidate.Key == page));
+        var previousIndex = Array.FindIndex(pages, candidate => candidate.Content.Visibility == Visibility.Visible);
+        var target = pages[targetIndex];
+        foreach (var candidate in pages)
+        {
+            var visible = ReferenceEquals(candidate.Content, target.Content);
+            candidate.Content.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+            candidate.Actions.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+        }
 
         if (animate && IsLoaded && IsVisible)
         {
@@ -2793,26 +3115,26 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             {
                 EasingFunction = new System.Windows.Media.Animation.CubicEase { EasingMode = System.Windows.Media.Animation.EasingMode.EaseOut }
             };
-            var slide = new System.Windows.Media.Animation.DoubleAnimation(custom ? 8.0 : -8.0, 0.0, new Duration(TimeSpan.FromMilliseconds(160)))
+            // 往右边的标签切换时内容从右侧滑入，往左则从左侧滑入
+            var slide = new System.Windows.Media.Animation.DoubleAnimation(targetIndex >= previousIndex ? 8.0 : -8.0, 0.0, new Duration(TimeSpan.FromMilliseconds(160)))
             {
                 EasingFunction = new System.Windows.Media.Animation.CubicEase { EasingMode = System.Windows.Media.Animation.EasingMode.EaseOut }
             };
-            targetContent.BeginAnimation(UIElement.OpacityProperty, fadeIn);
-            targetTranslate.BeginAnimation(TranslateTransform.XProperty, slide);
+            target.Content.BeginAnimation(UIElement.OpacityProperty, fadeIn);
+            target.Translate.BeginAnimation(TranslateTransform.XProperty, slide);
         }
         else
         {
-            targetContent.BeginAnimation(UIElement.OpacityProperty, null);
-            targetTranslate.BeginAnimation(TranslateTransform.XProperty, null);
-            targetContent.Opacity = 1.0;
-            targetTranslate.X = 0;
+            target.Content.BeginAnimation(UIElement.OpacityProperty, null);
+            target.Translate.BeginAnimation(TranslateTransform.XProperty, null);
+            target.Content.Opacity = 1.0;
+            target.Translate.X = 0;
         }
 
         _suppressSettingsChange = true;
         try
         {
-            GeneralSettingsTab.IsChecked = !custom;
-            CustomSettingsTab.IsChecked = custom;
+            foreach (var candidate in pages) candidate.Tab.IsChecked = ReferenceEquals(candidate.Content, target.Content);
         }
         finally { _suppressSettingsChange = false; }
     }
@@ -2820,6 +3142,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     private void SaveExcludedApps()
     {
         if (!_settingsControlsReady) return;
+        SavePasteRuleApps();
         _settings.ExcludedApps = ExcludedAppsBox.Text;
         if (!string.Equals(ExcludedAppsBox.Text, _settings.ExcludedApps, StringComparison.Ordinal))
             ExcludedAppsBox.Text = _settings.ExcludedApps;
@@ -2839,6 +3162,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         "file" => "文件记录",
         "pinned" => "常用短语",
         "favorite" => "我的收藏",
+        "snippet" => "片段模板",
         _ => "最近记录"
     };
 
@@ -2886,13 +3210,11 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             }
         }
 
-        int pageIndex = firstVisibleIndex / 9;
-        int pageStart = pageIndex * 9;
-
+        // 从当前可见的第一行起依次编 1~9，滚动到哪里编号就跟到哪里
         for (int i = 0; i < Items.Count; i++)
         {
             var item = Items[i];
-            int keyNum = (i >= pageStart && i < pageStart + 9) ? (i - pageStart + 1) : 0;
+            int keyNum = i >= firstVisibleIndex && i < firstVisibleIndex + 9 ? i - firstVisibleIndex + 1 : 0;
             if (keyNum is >= 1 and <= 9)
             {
                 if (item.ViewportQuickKey != keyNum) item.ViewportQuickKey = keyNum;
@@ -2910,32 +3232,9 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         {
             Items[index].RowNumber = index + 1;
         }
+        AssignGroupHeaders();
         // RowNumber 已经会发出变更通知，不再 Items.Refresh() 重建全部行容器（那会重放所有行动画并造成卡顿）
         UpdateViewportQuickKeys();
     }
     private void OnPropertyChanged([CallerMemberName] string? propertyName = null) => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(propertyName));
-}
-
-public static class ScrollAnimationHelper
-{
-    public static readonly DependencyProperty VerticalOffsetProperty =
-        DependencyProperty.RegisterAttached(
-            "VerticalOffset",
-            typeof(double),
-            typeof(ScrollAnimationHelper),
-            new FrameworkPropertyMetadata(0.0, OnVerticalOffsetChanged));
-
-    public static double GetVerticalOffset(DependencyObject target) =>
-        (double)target.GetValue(VerticalOffsetProperty);
-
-    public static void SetVerticalOffset(DependencyObject target, double value) =>
-        target.SetValue(VerticalOffsetProperty, value);
-
-    private static void OnVerticalOffsetChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
-    {
-        if (d is ScrollViewer sv)
-        {
-            sv.ScrollToVerticalOffset((double)e.NewValue);
-        }
-    }
 }

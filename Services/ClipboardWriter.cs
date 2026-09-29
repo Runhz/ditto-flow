@@ -50,18 +50,24 @@ public sealed class ClipboardWriter
             }
             else if (format.Format is "PNG" or "CF_DIB" || format.Format == DataFormats.Bitmap)
             {
-                var bitmap = ImageCodec.DecodeBitmap(format.Data, format.Format == "CF_DIB");
+                // 解码与转码在线程池完成（位图已冻结，可跨线程），DataObject 仍在调用线程组装
+                var isDib = format.Format == "CF_DIB";
+                var (bitmap, dibBytes, encodedPng) = await Task.Run(() =>
+                {
+                    var decoded = ImageCodec.DecodeBitmap(format.Data, isDib);
+                    if (decoded is null) return ((System.Windows.Media.Imaging.BitmapSource?)null, Array.Empty<byte>(), (byte[]?)null);
+                    return (decoded, ImageCodec.CreateDibBytes(decoded), format.Format == "PNG" ? null : ImageCodec.EncodePng(decoded));
+                });
                 if (bitmap is not null)
                 {
                     dataObject.SetImage(bitmap);
-                    var dibBytes = ImageCodec.CreateDibBytes(bitmap);
                     if (dibBytes.Length > 0)
                     {
                         dataObject.SetData(DataFormats.Dib, new MemoryStream(dibBytes));
                         dataObject.SetData("DeviceIndependentBitmap", new MemoryStream(dibBytes));
                     }
                 }
-                var pngBytes = format.Format == "PNG" ? format.Data : bitmap is not null ? ImageCodec.EncodePng(bitmap) : null;
+                var pngBytes = format.Format == "PNG" ? format.Data : encodedPng;
                 if (pngBytes is not null)
                 {
                     dataObject.SetData("PNG", new MemoryStream(pngBytes));
@@ -116,26 +122,8 @@ public sealed class ClipboardWriter
                                                   || f.Format == DataFormats.FileDrop);
         if (!hasNonImageFormats && (pngEntry is not null || dibEntry is not null))
         {
-            byte[] pngBytes;
-            byte[] dibBytes;
-
-            if (pngEntry is not null && dibEntry is not null)
-            {
-                pngBytes = pngEntry.Data;
-                dibBytes = dibEntry.Data;
-            }
-            else if (pngEntry is not null)
-            {
-                pngBytes = pngEntry.Data;
-                var bitmap = ImageCodec.DecodeBitmap(pngBytes, false);
-                dibBytes = bitmap is not null ? ImageCodec.CreateDibBytes(bitmap) : [];
-            }
-            else
-            {
-                dibBytes = dibEntry!.Data;
-                pngBytes = ImageCodec.CreatePngFromDib(dibBytes);
-            }
-
+            // PNG ↔ DIB 转换对大截图很重，放到线程池；只有打开/写入剪贴板留在 UI 线程
+            var (dibBytes, pngBytes) = await Task.Run(() => PrepareNativeImage(pngEntry?.Data, dibEntry?.Data));
             if (pngBytes.Length > 0 || dibBytes.Length > 0)
             {
                 return await SetNativeImageClipboardAsync(dibBytes, pngBytes);
@@ -147,6 +135,17 @@ public sealed class ClipboardWriter
         return await SetClipboardAsync(() => System.Windows.Clipboard.SetDataObject(dataObject, true));
     }
 
+    private static (byte[] Dib, byte[] Png) PrepareNativeImage(byte[]? png, byte[]? dib)
+    {
+        if (png is not null && dib is not null) return (dib, png);
+        if (png is not null)
+        {
+            var bitmap = ImageCodec.DecodeBitmap(png, false);
+            return (bitmap is not null ? ImageCodec.CreateDibBytes(bitmap) : [], png);
+        }
+        return (dib!, ImageCodec.CreatePngFromDib(dib!));
+    }
+
     private async Task<bool> SetNativeImageClipboardAsync(byte[] dibBytes, byte[] pngBytes)
     {
         for (var attempt = 0; attempt < 8; attempt++)
@@ -156,81 +155,11 @@ public sealed class ClipboardWriter
                 try
                 {
                     NativeMethods.EmptyClipboard();
-                    var imageWritten = false;
-
-                    if (dibBytes.Length > 0)
-                    {
-                        var hDib = NativeMethods.GlobalAlloc(NativeMethods.GmemMoveable, (nuint)dibBytes.Length);
-                        if (hDib != IntPtr.Zero)
-                        {
-                            var ptr = NativeMethods.GlobalLock(hDib);
-                            if (ptr != IntPtr.Zero)
-                            {
-                                Marshal.Copy(dibBytes, 0, ptr, dibBytes.Length);
-                                NativeMethods.GlobalUnlock(hDib);
-                                if (NativeMethods.SetClipboardData(NativeMethods.CfDib, hDib) == IntPtr.Zero)
-                                {
-                                    NativeMethods.GlobalFree(hDib);
-                                }
-                                else imageWritten = true;
-                            }
-                            else
-                            {
-                                NativeMethods.GlobalFree(hDib);
-                            }
-                        }
-                    }
-
-                    if (pngBytes.Length > 0)
-                    {
-                        var pngFmt = NativeMethods.RegisterClipboardFormat("PNG");
-                        if (pngFmt != 0)
-                        {
-                            var hPng = NativeMethods.GlobalAlloc(NativeMethods.GmemMoveable, (nuint)pngBytes.Length);
-                            if (hPng != IntPtr.Zero)
-                            {
-                                var ptr = NativeMethods.GlobalLock(hPng);
-                                if (ptr != IntPtr.Zero)
-                                {
-                                    Marshal.Copy(pngBytes, 0, ptr, pngBytes.Length);
-                                    NativeMethods.GlobalUnlock(hPng);
-                                    if (NativeMethods.SetClipboardData(pngFmt, hPng) == IntPtr.Zero)
-                                    {
-                                        NativeMethods.GlobalFree(hPng);
-                                    }
-                                    else imageWritten = true;
-                                }
-                                else
-                                {
-                                    NativeMethods.GlobalFree(hPng);
-                                }
-                            }
-                        }
-                    }
-
-                    var markerFmt = NativeMethods.RegisterClipboardFormat(InternalClipboardMarker);
-                    if (markerFmt != 0)
-                    {
-                        byte[] marker = [1];
-                        var hMarker = NativeMethods.GlobalAlloc(NativeMethods.GmemMoveable, (nuint)marker.Length);
-                        if (hMarker != IntPtr.Zero)
-                        {
-                            var ptr = NativeMethods.GlobalLock(hMarker);
-                            if (ptr != IntPtr.Zero)
-                            {
-                                Marshal.Copy(marker, 0, ptr, marker.Length);
-                                NativeMethods.GlobalUnlock(hMarker);
-                                if (NativeMethods.SetClipboardData(markerFmt, hMarker) == IntPtr.Zero)
-                                {
-                                    NativeMethods.GlobalFree(hMarker);
-                                }
-                            }
-                            else
-                            {
-                                NativeMethods.GlobalFree(hMarker);
-                            }
-                        }
-                    }
+                    var imageWritten = SetGlobalData(NativeMethods.CfDib, dibBytes);
+                    var pngFormat = NativeMethods.RegisterClipboardFormat("PNG");
+                    if (pngFormat != 0 && SetGlobalData(pngFormat, pngBytes)) imageWritten = true;
+                    var markerFormat = NativeMethods.RegisterClipboardFormat(InternalClipboardMarker);
+                    if (markerFormat != 0) SetGlobalData(markerFormat, [1]);
 
                     if (!imageWritten) return false;
                     _monitor.IgnoreCurrentClipboardUpdate();
@@ -244,6 +173,79 @@ public sealed class ClipboardWriter
             await Task.Delay(40 * (attempt + 1));
         }
         return false;
+    }
+
+    /// <summary>把字节写成一块可移动全局内存交给剪贴板；成功后内存归剪贴板所有，失败时自行释放。</summary>
+    private static bool SetGlobalData(uint format, byte[] bytes)
+    {
+        if (bytes.Length == 0) return false;
+        var handle = NativeMethods.GlobalAlloc(NativeMethods.GmemMoveable, (nuint)bytes.Length);
+        if (handle == IntPtr.Zero) return false;
+        var pointer = NativeMethods.GlobalLock(handle);
+        if (pointer == IntPtr.Zero)
+        {
+            NativeMethods.GlobalFree(handle);
+            return false;
+        }
+        Marshal.Copy(bytes, 0, pointer, bytes.Length);
+        NativeMethods.GlobalUnlock(handle);
+        if (NativeMethods.SetClipboardData(format, handle) != IntPtr.Zero) return true;
+        NativeMethods.GlobalFree(handle);
+        return false;
+    }
+
+    /// <summary>
+    /// 复制任意条目：片段模板先展开变量（{日期}{剪贴板}…）再按纯文本写入，普通记录保留全部原格式。
+    /// </summary>
+    public async Task<bool> CopyItemAsync(Models.ClipItem item)
+    {
+        if (!item.IsSnippet) return await WriteClipToClipboardAsync(item.Id);
+        return await CopyTextAsync(await ExpandSnippetAsync(item.Id));
+    }
+
+    /// <summary>
+    /// 粘贴任意条目。rule 来自目标程序的粘贴规则（如终端）：纯文本 = 丢弃 RTF/HTML 等格式；
+    /// 去首尾空白 = 避免多余换行在终端里直接回车执行。规则只作用于文字类记录，图片/文件照常粘贴。
+    /// </summary>
+    public async Task PasteItemAsync(Models.ClipItem item, IntPtr targetWindow, PasteRule rule = PasteRule.None)
+    {
+        var isText = item.Kind is not (Models.ClipKind.Image or Models.ClipKind.File);
+        if (!item.IsSnippet && (!isText || rule == PasteRule.None))
+        {
+            await PasteClipAsync(item.Id, targetWindow);
+            return;
+        }
+
+        var text = item.IsSnippet
+            ? await ExpandSnippetAsync(item.Id)
+            : item.IsTextTruncated ? await _repository.GetTextAsync(item.Id) : item.Text;
+        var original = text;
+        if (rule.HasFlag(PasteRule.Trim)) text = text.Trim();
+        if (!item.IsSnippet && !rule.HasFlag(PasteRule.PlainText) && text.Length == original.Length)
+        {
+            // 只去空白但文本未变：保留原格式粘贴
+            await PasteClipAsync(item.Id, targetWindow);
+            return;
+        }
+        await PasteTextAsync(text, targetWindow);
+    }
+
+    public async Task<string> ExpandSnippetAsync(long clipId)
+    {
+        var template = await _repository.GetTextAsync(clipId);
+        return SnippetExpander.Expand(template, DateTime.Now, ReadClipboardText);
+    }
+
+    private static string ReadClipboardText()
+    {
+        try
+        {
+            return System.Windows.Clipboard.ContainsText() ? System.Windows.Clipboard.GetText() : string.Empty;
+        }
+        catch (COMException)
+        {
+            return string.Empty;
+        }
     }
 
     public async Task PasteClipAsync(long clipId, IntPtr targetWindow)

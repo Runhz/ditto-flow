@@ -572,6 +572,11 @@
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="ListViewItem">
+                    <DockPanel>
+                    <!-- 日期分组标题（置顶 / 今天 / 昨天 / 更早），只在每组第一行显示，不参与悬停与选中效果 -->
+                    <TextBlock DockPanel.Dock="Top" Text="{Binding GroupHeader}" Visibility="{Binding GroupHeaderVisibility}"
+                               Foreground="{DynamicResource TextTertiaryBrush}" FontSize="10.5" FontWeight="SemiBold"
+                               Margin="14,8,0,4" IsHitTestVisible="False"/>
                     <Grid x:Name="RowRoot" RenderTransformOrigin="0.5,0.5">
                         <Grid.RenderTransform>
                             <ScaleTransform x:Name="RowPressScale" ScaleX="1" ScaleY="1"/>
@@ -592,6 +597,7 @@
                             </Border.RenderTransform>
                         </Border>
                     </Grid>
+                    </DockPanel>
                     <ControlTemplate.Triggers>
                         <Trigger Property="IsMouseOver" Value="True">
                             <Trigger.EnterActions>
