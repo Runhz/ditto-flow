@@ -154,7 +154,8 @@ public sealed partial class ClipboardMonitor
             {
                 if (!dataObject.GetDataPresent(name, false)) continue;
                 var bytes = ReadImageBytes(dataObject.GetData(name, false));
-                if (bytes is { Length: > 0 } && ImageCodec.DecodeBitmap(bytes) is not null) return bytes;
+                // 只校验头部即可判断是否为有效图片，避免每次复制截图都在 UI 线程上全尺寸解码一遍
+                if (bytes is { Length: > 0 } && ImageCodec.GetImageDimensions(bytes).Width > 0) return bytes;
             }
             catch (System.Runtime.InteropServices.COMException) { throw; }
             catch (Exception exception) when (exception is IOException or ArgumentException or NotSupportedException) { }

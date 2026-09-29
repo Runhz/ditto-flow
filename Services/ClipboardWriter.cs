@@ -16,6 +16,9 @@ public sealed class ClipboardWriter
     private readonly ClipRepository _repository;
     private readonly ClipboardMonitor _monitor;
 
+    /// <summary>剪贴板所有者窗口。OpenClipboard(NULL) 后 EmptyClipboard 会把所有者置空，官方文档说明此时 SetClipboardData 可能失败。</summary>
+    public IntPtr OwnerWindow { get; set; }
+
     public ClipboardWriter(ClipRepository repository, ClipboardMonitor monitor)
     {
         _repository = repository;
@@ -104,7 +107,14 @@ public sealed class ClipboardWriter
         var pngEntry = formats.FirstOrDefault(f => f.Format == "PNG");
         var dibEntry = formats.FirstOrDefault(f => f.Format is "CF_DIB" or "DeviceIndependentBitmap");
 
-        if (pngEntry is not null || dibEntry is not null)
+        // Excel/Word 等复制内容会同时附带位图，这类混合内容必须走完整 DataObject，
+        // 否则只写图片会丢掉文本/HTML/RTF/文件，粘到记事本里什么都没有
+        var hasNonImageFormats = formats.Any(f => f.Format == DataFormats.UnicodeText
+                                                  || f.Format == DataFormats.Text
+                                                  || f.Format == DataFormats.Html
+                                                  || f.Format == DataFormats.Rtf
+                                                  || f.Format == DataFormats.FileDrop);
+        if (!hasNonImageFormats && (pngEntry is not null || dibEntry is not null))
         {
             byte[] pngBytes;
             byte[] dibBytes;
@@ -141,11 +151,12 @@ public sealed class ClipboardWriter
     {
         for (var attempt = 0; attempt < 8; attempt++)
         {
-            if (NativeMethods.OpenClipboard(IntPtr.Zero))
+            if (NativeMethods.OpenClipboard(OwnerWindow))
             {
                 try
                 {
                     NativeMethods.EmptyClipboard();
+                    var imageWritten = false;
 
                     if (dibBytes.Length > 0)
                     {
@@ -161,6 +172,7 @@ public sealed class ClipboardWriter
                                 {
                                     NativeMethods.GlobalFree(hDib);
                                 }
+                                else imageWritten = true;
                             }
                             else
                             {
@@ -186,6 +198,7 @@ public sealed class ClipboardWriter
                                     {
                                         NativeMethods.GlobalFree(hPng);
                                     }
+                                    else imageWritten = true;
                                 }
                                 else
                                 {
@@ -219,6 +232,7 @@ public sealed class ClipboardWriter
                         }
                     }
 
+                    if (!imageWritten) return false;
                     _monitor.IgnoreCurrentClipboardUpdate();
                     return true;
                 }
@@ -347,6 +361,11 @@ public sealed class ClipboardWriter
             catch (COMException) when (attempt < 7)
             {
                 await Task.Delay(40 * (attempt + 1));
+            }
+            catch (COMException exception)
+            {
+                // 剪贴板被其他程序长期占用：返回失败交给调用方提示，而不是把异常抛到 async void 里导致进程崩溃
+                App.LogDebug($"SetClipboard failed: {exception.Message}");
             }
         }
         return false;

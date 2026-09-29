@@ -23,7 +23,19 @@ public sealed class ClipItem : INotifyPropertyChanged
 
     public long Id { get; init; }
     public long Crc { get; init; }
-    public int RowNumber { get; set; }
+    private int _rowNumber;
+    public int RowNumber
+    {
+        get => _rowNumber;
+        set
+        {
+            if (_rowNumber == value) return;
+            _rowNumber = value;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(QuickKeyText));
+            OnPropertyChanged(nameof(QuickKeyVisibility));
+        }
+    }
     public string Text { get; init; } = string.Empty;
     public DateTimeOffset CreatedAt { get; init; }
     public ClipKind Kind { get; init; }
@@ -121,9 +133,9 @@ public sealed class ClipItem : INotifyPropertyChanged
 
     public string QuickKeyText => ViewportQuickKey is >= 1 and <= 9
         ? ViewportQuickKey.Value.ToString()
-        : (RowNumber is >= 1 and <= 9 && _viewportQuickKey is null ? RowNumber.ToString() : string.Empty);
+        : (RowNumber > 0 ? RowNumber.ToString() : string.Empty);
 
-    public System.Windows.Visibility QuickKeyVisibility => (ViewportQuickKey is >= 1 and <= 9) || (RowNumber is >= 1 and <= 9 && _viewportQuickKey is null)
+    public System.Windows.Visibility QuickKeyVisibility => !string.IsNullOrEmpty(QuickKeyText)
         ? System.Windows.Visibility.Visible
         : System.Windows.Visibility.Collapsed;
 
@@ -195,13 +207,15 @@ public sealed class ClipItem : INotifyPropertyChanged
 
     public string DetailText => Kind switch
     {
-        ClipKind.Image => "图像 · 保留原格式",
-        ClipKind.File => "文件路径 · 可直接粘贴到资源管理器",
-        ClipKind.Code => "代码片段",
+        ClipKind.Image => _thumbnail != null ? $"图像 • {_thumbnail.PixelWidth} × {_thumbnail.PixelHeight}" : "图像 • 保留原格式",
+        ClipKind.File => "文件",
+        ClipKind.Code => $"代码 • {Text.Length} 字符",
         ClipKind.Link => "网页链接",
         ClipKind.Color => "颜色值",
-        _ => "文本"
+        _ => $"文本 • {Text.Length} 字符"
     };
+
+    public bool IsTextKind => Kind == ClipKind.Text || Kind == ClipKind.Code;
 
     public bool IsTransformable => Kind is not ClipKind.Image and not ClipKind.File;
 
@@ -246,11 +260,13 @@ public sealed class ClipItem : INotifyPropertyChanged
         }
     }
 
+    public void RefreshRelativeTime() => OnPropertyChanged(nameof(RelativeTime));
+
     private void OnPropertyChanged([CallerMemberName] string? propertyName = null) =>
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(propertyName));
 }
 
-public readonly record struct ClipCursor(long CreatedAtUnixMilliseconds, long Id);
+public readonly record struct ClipCursor(long CreatedAtUnixMilliseconds, long Id, bool IsPinned = false);
 
 public sealed record ClipPage(
     IReadOnlyList<ClipItem> Items,

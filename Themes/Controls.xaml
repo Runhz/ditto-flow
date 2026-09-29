@@ -83,19 +83,21 @@
         </Setter>
     </Style>
 
-    <!-- 极简圆角图标按钮 (28x28 纯色清爽卡片，带触感微回弹) -->
+    <!-- 极简圆角图标按钮 (32x32 纯圆卡片，带触感微回弹) -->
     <Style x:Key="RoundIconButton" TargetType="Button" BasedOn="{StaticResource GlassButton}">
-        <Setter Property="Width" Value="28"/>
-        <Setter Property="Height" Value="28"/>
+        <Setter Property="Width" Value="32"/>
+        <Setter Property="Height" Value="32"/>
         <Setter Property="Padding" Value="0"/>
         <Setter Property="Background" Value="{DynamicResource CardBackgroundBrush}"/>
         <Setter Property="BorderBrush" Value="{DynamicResource BorderBrush}"/>
+        <Setter Property="BorderThickness" Value="1"/>
+        <Setter Property="Cursor" Value="Hand"/>
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="Button">
                     <Border x:Name="ButtonSurface" Background="{TemplateBinding Background}"
                             BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}"
-                            CornerRadius="7" Padding="{TemplateBinding Padding}"
+                            CornerRadius="16" Padding="{TemplateBinding Padding}"
                             RenderTransformOrigin="0.5,0.5">
                         <Border.RenderTransform>
                             <ScaleTransform x:Name="ButtonScale" ScaleX="1.0" ScaleY="1.0"/>
@@ -113,13 +115,13 @@
                                 <BeginStoryboard>
                                     <Storyboard>
                                         <DoubleAnimation Storyboard.TargetName="ButtonScale" Storyboard.TargetProperty="ScaleX"
-                                                         To="0.91" Duration="0:0:0.07">
+                                                         To="0.91" Duration="0:0:0.06">
                                             <DoubleAnimation.EasingFunction>
                                                 <CubicEase EasingMode="EaseOut"/>
                                             </DoubleAnimation.EasingFunction>
                                         </DoubleAnimation>
                                         <DoubleAnimation Storyboard.TargetName="ButtonScale" Storyboard.TargetProperty="ScaleY"
-                                                         To="0.91" Duration="0:0:0.07">
+                                                         To="0.91" Duration="0:0:0.06">
                                             <DoubleAnimation.EasingFunction>
                                                 <CubicEase EasingMode="EaseOut"/>
                                             </DoubleAnimation.EasingFunction>
@@ -131,15 +133,15 @@
                                 <BeginStoryboard>
                                     <Storyboard>
                                         <DoubleAnimation Storyboard.TargetName="ButtonScale" Storyboard.TargetProperty="ScaleX"
-                                                         To="1.0" Duration="0:0:0.16">
+                                                         To="1.0" Duration="0:0:0.18">
                                             <DoubleAnimation.EasingFunction>
-                                                <BackEase EasingMode="EaseOut" Amplitude="0.3"/>
+                                                <BackEase EasingMode="EaseOut" Amplitude="0.35"/>
                                             </DoubleAnimation.EasingFunction>
                                         </DoubleAnimation>
                                         <DoubleAnimation Storyboard.TargetName="ButtonScale" Storyboard.TargetProperty="ScaleY"
-                                                         To="1.0" Duration="0:0:0.16">
+                                                         To="1.0" Duration="0:0:0.18">
                                             <DoubleAnimation.EasingFunction>
-                                                <BackEase EasingMode="EaseOut" Amplitude="0.3"/>
+                                                <BackEase EasingMode="EaseOut" Amplitude="0.35"/>
                                             </DoubleAnimation.EasingFunction>
                                         </DoubleAnimation>
                                     </Storyboard>
@@ -161,14 +163,15 @@
         <Setter Property="Foreground" Value="White"/>
         <Setter Property="FontWeight" Value="SemiBold"/>
         <Setter Property="FontSize" Value="11.5"/>
-        <Setter Property="Padding" Value="12,5"/>
+        <Setter Property="Padding" Value="14,0"/>
+        <Setter Property="Height" Value="32"/>
         <Setter Property="Cursor" Value="Hand"/>
         <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="Button">
                     <Border x:Name="PrimarySurface" Background="{TemplateBinding Background}"
-                            CornerRadius="7" Padding="{TemplateBinding Padding}"
+                            CornerRadius="16" Padding="{TemplateBinding Padding}"
                             RenderTransformOrigin="0.5,0.5">
                         <Border.RenderTransform>
                             <ScaleTransform x:Name="ButtonScale" ScaleX="1.0" ScaleY="1.0"/>
@@ -185,13 +188,13 @@
                                 <BeginStoryboard>
                                     <Storyboard>
                                         <DoubleAnimation Storyboard.TargetName="ButtonScale" Storyboard.TargetProperty="ScaleX"
-                                                         To="0.92" Duration="0:0:0.07">
+                                                         To="0.92" Duration="0:0:0.06">
                                             <DoubleAnimation.EasingFunction>
                                                 <CubicEase EasingMode="EaseOut"/>
                                             </DoubleAnimation.EasingFunction>
                                         </DoubleAnimation>
                                         <DoubleAnimation Storyboard.TargetName="ButtonScale" Storyboard.TargetProperty="ScaleY"
-                                                         To="0.92" Duration="0:0:0.07">
+                                                         To="0.92" Duration="0:0:0.06">
                                             <DoubleAnimation.EasingFunction>
                                                 <CubicEase EasingMode="EaseOut"/>
                                             </DoubleAnimation.EasingFunction>
@@ -203,15 +206,15 @@
                                 <BeginStoryboard>
                                     <Storyboard>
                                         <DoubleAnimation Storyboard.TargetName="ButtonScale" Storyboard.TargetProperty="ScaleX"
-                                                         To="1.0" Duration="0:0:0.16">
+                                                         To="1.0" Duration="0:0:0.18">
                                             <DoubleAnimation.EasingFunction>
-                                                <BackEase EasingMode="EaseOut" Amplitude="0.3"/>
+                                                <BackEase EasingMode="EaseOut" Amplitude="0.35"/>
                                             </DoubleAnimation.EasingFunction>
                                         </DoubleAnimation>
                                         <DoubleAnimation Storyboard.TargetName="ButtonScale" Storyboard.TargetProperty="ScaleY"
-                                                         To="1.0" Duration="0:0:0.16">
+                                                         To="1.0" Duration="0:0:0.18">
                                             <DoubleAnimation.EasingFunction>
-                                                <BackEase EasingMode="EaseOut" Amplitude="0.3"/>
+                                                <BackEase EasingMode="EaseOut" Amplitude="0.35"/>
                                             </DoubleAnimation.EasingFunction>
                                         </DoubleAnimation>
                                     </Storyboard>
@@ -226,7 +229,6 @@
             </Setter.Value>
         </Setter>
     </Style>
-
     <!-- 次要纯色操作按钮 -->
     <Style x:Key="SecondaryButton" TargetType="Button" BasedOn="{StaticResource GlassButton}">
         <Setter Property="Background" Value="{DynamicResource CardBackgroundBrush}"/>
@@ -240,15 +242,16 @@
     <!-- 分类筛选分段胶囊标签 (FilterChip) -->
     <Style x:Key="FilterChip" TargetType="RadioButton">
         <Setter Property="Foreground" Value="{DynamicResource TextSecondaryBrush}"/>
-        <Setter Property="FontSize" Value="11"/>
-        <Setter Property="Padding" Value="10,4"/>
-        <Setter Property="Margin" Value="1,0"/>
+        <Setter Property="FontSize" Value="12"/>
+        <Setter Property="Padding" Value="16,0"/>
+        <Setter Property="Height" Value="32"/>
+        <Setter Property="Margin" Value="0,0,6,0"/>
         <Setter Property="Cursor" Value="Hand"/>
         <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="RadioButton">
-                    <Border x:Name="Chip" Background="Transparent" CornerRadius="6" Padding="{TemplateBinding Padding}"
+                    <Border x:Name="Chip" Background="{DynamicResource NumberBadgeBrush}" CornerRadius="16" Padding="{TemplateBinding Padding}"
                             RenderTransformOrigin="0.5,0.5">
                         <Border.RenderTransform>
                             <ScaleTransform x:Name="ChipScale" ScaleX="1.0" ScaleY="1.0"/>
@@ -265,13 +268,13 @@
                                 <BeginStoryboard>
                                     <Storyboard>
                                         <DoubleAnimation Storyboard.TargetName="ChipScale" Storyboard.TargetProperty="ScaleX"
-                                                         To="0.92" Duration="0:0:0.07">
+                                                         To="0.92" Duration="0:0:0.06">
                                             <DoubleAnimation.EasingFunction>
                                                 <CubicEase EasingMode="EaseOut"/>
                                             </DoubleAnimation.EasingFunction>
                                         </DoubleAnimation>
                                         <DoubleAnimation Storyboard.TargetName="ChipScale" Storyboard.TargetProperty="ScaleY"
-                                                         To="0.92" Duration="0:0:0.07">
+                                                         To="0.92" Duration="0:0:0.06">
                                             <DoubleAnimation.EasingFunction>
                                                 <CubicEase EasingMode="EaseOut"/>
                                             </DoubleAnimation.EasingFunction>
@@ -283,15 +286,15 @@
                                 <BeginStoryboard>
                                     <Storyboard>
                                         <DoubleAnimation Storyboard.TargetName="ChipScale" Storyboard.TargetProperty="ScaleX"
-                                                         To="1.0" Duration="0:0:0.16">
+                                                         To="1.0" Duration="0:0:0.18">
                                             <DoubleAnimation.EasingFunction>
-                                                <BackEase EasingMode="EaseOut" Amplitude="0.3"/>
+                                                <BackEase EasingMode="EaseOut" Amplitude="0.35"/>
                                             </DoubleAnimation.EasingFunction>
                                         </DoubleAnimation>
                                         <DoubleAnimation Storyboard.TargetName="ChipScale" Storyboard.TargetProperty="ScaleY"
-                                                         To="1.0" Duration="0:0:0.16">
+                                                         To="1.0" Duration="0:0:0.18">
                                             <DoubleAnimation.EasingFunction>
-                                                <BackEase EasingMode="EaseOut" Amplitude="0.3"/>
+                                                <BackEase EasingMode="EaseOut" Amplitude="0.35"/>
                                             </DoubleAnimation.EasingFunction>
                                         </DoubleAnimation>
                                     </Storyboard>
@@ -299,34 +302,116 @@
                             </Trigger.ExitActions>
                         </Trigger>
                         <Trigger Property="IsChecked" Value="True">
-                            <Setter TargetName="Chip" Property="Background" Value="{DynamicResource SurfaceRaisedBrush}"/>
-                            <Setter TargetName="Chip" Property="BorderBrush" Value="{DynamicResource BorderBrush}"/>
-                            <Setter TargetName="Chip" Property="BorderThickness" Value="1"/>
-                            <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}"/>
+                            <!-- 选中底色由 FilterIndicator 滑块提供（在芯片之间滑动），这里只保持透明 -->
+                            <Setter TargetName="Chip" Property="Background" Value="Transparent"/>
+                            <Setter TargetName="Chip" Property="BorderThickness" Value="0"/>
+                            <Setter Property="Foreground" Value="White"/>
                             <Setter Property="FontWeight" Value="SemiBold"/>
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <!-- 设置面板分段切换标签样式 (完美贴合无裁剪) -->
+    <Style x:Key="SettingsTabChip" TargetType="RadioButton">
+        <Setter Property="Foreground" Value="{DynamicResource TextSecondaryBrush}"/>
+        <Setter Property="FontSize" Value="11.5"/>
+        <Setter Property="Padding" Value="12,0"/>
+        <Setter Property="Height" Value="26"/>
+        <Setter Property="Margin" Value="0,0,2,0"/>
+        <Setter Property="Cursor" Value="Hand"/>
+        <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="RadioButton">
+                    <Border x:Name="TabChip" Background="Transparent" CornerRadius="6" Padding="{TemplateBinding Padding}">
+                        <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter TargetName="TabChip" Property="Background" Value="{DynamicResource GlassControlHoverBrush}"/>
+                            <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}"/>
+                        </Trigger>
+                        <Trigger Property="IsChecked" Value="True">
+                            <Setter TargetName="TabChip" Property="Background" Value="{DynamicResource AccentBrush}"/>
+                            <Setter Property="Foreground" Value="White"/>
+                            <Setter Property="FontWeight" Value="SemiBold"/>
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <!-- 底部药丸快捷键按钮样式 (带悬浮微反馈与按压缩放) -->
+    <Style x:Key="ShortcutPillButton" TargetType="Button">
+        <Setter Property="Height" Value="26"/>
+        <Setter Property="Background" Value="{DynamicResource ShortcutPillBrush}"/>
+        <Setter Property="Foreground" Value="{DynamicResource TextSecondaryBrush}"/>
+        <Setter Property="FontSize" Value="10"/>
+        <Setter Property="Padding" Value="10,0"/>
+        <Setter Property="Margin" Value="0,0,6,0"/>
+        <Setter Property="Cursor" Value="Hand"/>
+        <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="Button">
+                    <Border x:Name="PillSurface" Background="{TemplateBinding Background}" CornerRadius="13" Padding="{TemplateBinding Padding}"
+                            RenderTransformOrigin="0.5,0.5">
+                        <Border.RenderTransform>
+                            <ScaleTransform x:Name="PillScale" ScaleX="1.0" ScaleY="1.0"/>
+                        </Border.RenderTransform>
+                        <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter TargetName="PillSurface" Property="Background" Value="{DynamicResource GlassControlHoverBrush}"/>
+                            <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}"/>
+                        </Trigger>
+                        <Trigger Property="IsPressed" Value="True">
                             <Trigger.EnterActions>
                                 <BeginStoryboard>
                                     <Storyboard>
-                                        <DoubleAnimation Storyboard.TargetName="ChipScale" Storyboard.TargetProperty="ScaleX"
-                                                         From="0.93" To="1.0" Duration="0:0:0.18">
+                                        <DoubleAnimation Storyboard.TargetName="PillScale" Storyboard.TargetProperty="ScaleX"
+                                                         To="0.93" Duration="0:0:0.06"/>
+                                        <DoubleAnimation Storyboard.TargetName="PillScale" Storyboard.TargetProperty="ScaleY"
+                                                         To="0.93" Duration="0:0:0.06"/>
+                                    </Storyboard>
+                                </BeginStoryboard>
+                            </Trigger.EnterActions>
+                            <Trigger.ExitActions>
+                                <BeginStoryboard>
+                                    <Storyboard>
+                                        <DoubleAnimation Storyboard.TargetName="PillScale" Storyboard.TargetProperty="ScaleX"
+                                                         To="1.0" Duration="0:0:0.18">
                                             <DoubleAnimation.EasingFunction>
                                                 <BackEase EasingMode="EaseOut" Amplitude="0.35"/>
                                             </DoubleAnimation.EasingFunction>
                                         </DoubleAnimation>
-                                        <DoubleAnimation Storyboard.TargetName="ChipScale" Storyboard.TargetProperty="ScaleY"
-                                                         From="0.93" To="1.0" Duration="0:0:0.18">
+                                        <DoubleAnimation Storyboard.TargetName="PillScale" Storyboard.TargetProperty="ScaleY"
+                                                         To="1.0" Duration="0:0:0.18">
                                             <DoubleAnimation.EasingFunction>
                                                 <BackEase EasingMode="EaseOut" Amplitude="0.35"/>
                                             </DoubleAnimation.EasingFunction>
                                         </DoubleAnimation>
                                     </Storyboard>
                                 </BeginStoryboard>
-                            </Trigger.EnterActions>
+                            </Trigger.ExitActions>
                         </Trigger>
                     </ControlTemplate.Triggers>
                 </ControlTemplate>
             </Setter.Value>
         </Setter>
+    </Style>
+
+    <Style x:Key="ActiveShortcutPillButton" TargetType="Button" BasedOn="{StaticResource ShortcutPillButton}">
+        <Setter Property="Background" Value="{DynamicResource ShortcutPillActiveBrush}"/>
+        <Setter Property="Foreground" Value="{DynamicResource ShortcutPillActiveTextBrush}"/>
+        <Setter Property="FontWeight" Value="SemiBold"/>
+        <Setter Property="FontSize" Value="10.5"/>
+        <Setter Property="Padding" Value="12,0"/>
     </Style>
 
     <!-- 平滑滑动的现代 Toggle 开关 -->
@@ -464,10 +549,10 @@
                     </Border>
                     <ControlTemplate.Triggers>
                         <Trigger Property="IsMouseOver" Value="True">
-                            <Setter TargetName="CommandSurface" Property="Background" Value="#F1F5F9"/>
+                            <Setter TargetName="CommandSurface" Property="Background" Value="{DynamicResource ItemHoverBrush}"/>
                         </Trigger>
                         <Trigger Property="IsSelected" Value="True">
-                            <Setter TargetName="CommandSurface" Property="Background" Value="#EFF6FF"/>
+                            <Setter TargetName="CommandSurface" Property="Background" Value="{DynamicResource ItemSelectedBrush}"/>
                         </Trigger>
                     </ControlTemplate.Triggers>
                 </ControlTemplate>
@@ -475,32 +560,116 @@
         </Setter>
     </Style>
 
-    <!-- 剪贴板历史列表行项容器样式 (极简纯色轻盈卡片，紧凑高密度排版) -->
+    <!-- 剪贴板历史列表行项容器样式 (极简纯色轻盈卡片，带圆润 14px 边角与选中蓝框全包裹) -->
     <Style x:Key="ClipListItem" TargetType="ListViewItem">
         <Setter Property="Background" Value="Transparent"/>
-        <Setter Property="BorderThickness" Value="1"/>
+        <Setter Property="BorderThickness" Value="1.5"/>
         <Setter Property="BorderBrush" Value="Transparent"/>
         <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
         <Setter Property="Padding" Value="0"/>
-        <Setter Property="Margin" Value="3,1"/>
+        <Setter Property="Margin" Value="0,2"/>
         <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="ListViewItem">
-                    <Border x:Name="RowSurface" Background="{TemplateBinding Background}"
-                            BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}"
-                            CornerRadius="8" Padding="{TemplateBinding Padding}">
-                        <ContentPresenter/>
-                    </Border>
+                    <Grid x:Name="RowRoot" RenderTransformOrigin="0.5,0.5">
+                        <Grid.RenderTransform>
+                            <ScaleTransform x:Name="RowPressScale" ScaleX="1" ScaleY="1"/>
+                        </Grid.RenderTransform>
+                        <!-- 悬停底色单独一层做淡入淡出，避免背景色瞬间跳变 -->
+                        <Border x:Name="HoverLayer" Background="{DynamicResource ItemHoverBrush}" CornerRadius="14" Opacity="0" IsHitTestVisible="False"/>
+                        <Border x:Name="RowSurface" Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}"
+                                CornerRadius="14" Padding="{TemplateBinding Padding}">
+                            <ContentPresenter/>
+                        </Border>
+                        <!-- 选中行左侧的强调色指示条，选中时由中心弹性展开 -->
+                        <Border x:Name="SelectionBar" Width="3" Height="22" CornerRadius="1.5" HorizontalAlignment="Left" VerticalAlignment="Center"
+                                Margin="1.5,0,0,0" Background="{DynamicResource AccentBrush}" IsHitTestVisible="False"
+                                RenderTransformOrigin="0.5,0.5" Opacity="0">
+                            <Border.RenderTransform>
+                                <ScaleTransform x:Name="SelectionBarScale" ScaleY="0"/>
+                            </Border.RenderTransform>
+                        </Border>
+                    </Grid>
                     <ControlTemplate.Triggers>
                         <Trigger Property="IsMouseOver" Value="True">
-                            <Setter TargetName="RowSurface" Property="Background" Value="{DynamicResource ItemHoverBrush}"/>
-                            <Setter TargetName="RowSurface" Property="BorderBrush" Value="{DynamicResource BorderBrush}"/>
+                            <Trigger.EnterActions>
+                                <BeginStoryboard>
+                                    <Storyboard>
+                                        <DoubleAnimation Storyboard.TargetName="HoverLayer" Storyboard.TargetProperty="Opacity" To="1" Duration="0:0:0.14"/>
+                                    </Storyboard>
+                                </BeginStoryboard>
+                            </Trigger.EnterActions>
+                            <Trigger.ExitActions>
+                                <BeginStoryboard>
+                                    <Storyboard>
+                                        <DoubleAnimation Storyboard.TargetName="HoverLayer" Storyboard.TargetProperty="Opacity" To="0" Duration="0:0:0.22"/>
+                                    </Storyboard>
+                                </BeginStoryboard>
+                            </Trigger.ExitActions>
                         </Trigger>
                         <Trigger Property="IsSelected" Value="True">
                             <Setter TargetName="RowSurface" Property="Background" Value="{DynamicResource ItemSelectedBrush}"/>
-                            <Setter TargetName="RowSurface" Property="BorderBrush" Value="{DynamicResource AccentBrush}"/>
+                            <Setter TargetName="RowSurface" Property="BorderBrush" Value="{DynamicResource ItemBorderBrush}"/>
+                            <Trigger.EnterActions>
+                                <BeginStoryboard>
+                                    <Storyboard>
+                                        <DoubleAnimation Storyboard.TargetName="SelectionBar" Storyboard.TargetProperty="Opacity" To="1" Duration="0:0:0.12"/>
+                                        <DoubleAnimation Storyboard.TargetName="SelectionBarScale" Storyboard.TargetProperty="ScaleY" From="0" To="1" Duration="0:0:0.45">
+                                            <DoubleAnimation.EasingFunction>
+                                                <ElasticEase EasingMode="EaseOut" Oscillations="1" Springiness="4"/>
+                                            </DoubleAnimation.EasingFunction>
+                                        </DoubleAnimation>
+                                    </Storyboard>
+                                </BeginStoryboard>
+                            </Trigger.EnterActions>
+                            <Trigger.ExitActions>
+                                <BeginStoryboard>
+                                    <Storyboard>
+                                        <DoubleAnimation Storyboard.TargetName="SelectionBar" Storyboard.TargetProperty="Opacity" To="0" Duration="0:0:0.16"/>
+                                        <DoubleAnimation Storyboard.TargetName="SelectionBarScale" Storyboard.TargetProperty="ScaleY" To="0" Duration="0:0:0.16">
+                                            <DoubleAnimation.EasingFunction>
+                                                <CubicEase EasingMode="EaseIn"/>
+                                            </DoubleAnimation.EasingFunction>
+                                        </DoubleAnimation>
+                                    </Storyboard>
+                                </BeginStoryboard>
+                            </Trigger.ExitActions>
                         </Trigger>
+                        <!-- 按下时整行轻微下沉，松开回弹 -->
+                        <EventTrigger RoutedEvent="PreviewMouseLeftButtonDown">
+                            <BeginStoryboard>
+                                <Storyboard>
+                                    <DoubleAnimation Storyboard.TargetName="RowPressScale" Storyboard.TargetProperty="ScaleX" To="0.985" Duration="0:0:0.08"/>
+                                    <DoubleAnimation Storyboard.TargetName="RowPressScale" Storyboard.TargetProperty="ScaleY" To="0.97" Duration="0:0:0.08"/>
+                                </Storyboard>
+                            </BeginStoryboard>
+                        </EventTrigger>
+                        <EventTrigger RoutedEvent="PreviewMouseLeftButtonUp">
+                            <BeginStoryboard>
+                                <Storyboard>
+                                    <DoubleAnimation Storyboard.TargetName="RowPressScale" Storyboard.TargetProperty="ScaleX" To="1" Duration="0:0:0.3">
+                                        <DoubleAnimation.EasingFunction>
+                                            <BackEase EasingMode="EaseOut" Amplitude="0.5"/>
+                                        </DoubleAnimation.EasingFunction>
+                                    </DoubleAnimation>
+                                    <DoubleAnimation Storyboard.TargetName="RowPressScale" Storyboard.TargetProperty="ScaleY" To="1" Duration="0:0:0.3">
+                                        <DoubleAnimation.EasingFunction>
+                                            <BackEase EasingMode="EaseOut" Amplitude="0.5"/>
+                                        </DoubleAnimation.EasingFunction>
+                                    </DoubleAnimation>
+                                </Storyboard>
+                            </BeginStoryboard>
+                        </EventTrigger>
+                        <EventTrigger RoutedEvent="MouseLeave">
+                            <BeginStoryboard>
+                                <Storyboard>
+                                    <DoubleAnimation Storyboard.TargetName="RowPressScale" Storyboard.TargetProperty="ScaleX" To="1" Duration="0:0:0.2"/>
+                                    <DoubleAnimation Storyboard.TargetName="RowPressScale" Storyboard.TargetProperty="ScaleY" To="1" Duration="0:0:0.2"/>
+                                </Storyboard>
+                            </BeginStoryboard>
+                        </EventTrigger>
                     </ControlTemplate.Triggers>
                 </ControlTemplate>
             </Setter.Value>
@@ -601,7 +770,7 @@
         <Setter Property="FontFamily" Value="Segoe UI Variable Text, Microsoft YaHei UI"/>
         <Setter Property="Height" Value="30"/>
         <Setter Property="Margin" Value="2,1"/>
-        <Setter Property="Padding" Value="8,0,10,0"/>
+        <Setter Property="Padding" Value="8,0,8,0"/>
         <Setter Property="Cursor" Value="Hand"/>
         <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
         <Setter Property="Template">
@@ -615,23 +784,55 @@
                                 <ColumnDefinition Width="22"/>
                                 <ColumnDefinition Width="*"/>
                                 <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="14"/>
                             </Grid.ColumnDefinitions>
                             
                             <ContentPresenter x:Name="IconHost" Grid.Column="0" Content="{TemplateBinding Icon}"
                                               VerticalAlignment="Center" HorizontalAlignment="Center"/>
                             
                             <ContentPresenter Grid.Column="1" ContentSource="Header" RecognizesAccessKey="True"
-                                              VerticalAlignment="Center" Margin="8,0,14,0"/>
+                                              VerticalAlignment="Center" Margin="8,0,10,0"/>
                             
                             <TextBlock Grid.Column="2" Text="{TemplateBinding InputGestureText}"
                                        Foreground="{DynamicResource TextTertiaryBrush}" FontSize="10"
                                        VerticalAlignment="Center" HorizontalAlignment="Right" Margin="8,0,2,0"/>
+
+                            <Path x:Name="SubmenuChevron" Grid.Column="3"
+                                  Data="M 1 1 L 5 5 L 1 9" Stroke="{DynamicResource TextTertiaryBrush}"
+                                  StrokeThickness="1.2" VerticalAlignment="Center" HorizontalAlignment="Right"
+                                  Margin="0,0,2,0" Visibility="Collapsed"/>
+
+                            <Popup x:Name="PART_Popup" AllowsTransparency="True" Focusable="False"
+                                   IsOpen="{Binding RelativeSource={RelativeSource TemplatedParent}, Path=IsSubmenuOpen}"
+                                   Placement="Right" HorizontalOffset="2" VerticalOffset="-4" PopupAnimation="Fade">
+                                <Border Background="{DynamicResource CardBackgroundBrush}"
+                                        BorderBrush="{DynamicResource BorderBrush}"
+                                        BorderThickness="1"
+                                        CornerRadius="8"
+                                        Padding="4,4">
+                                    <Border.Effect>
+                                        <DropShadowEffect BlurRadius="18" ShadowDepth="4" Direction="270" Color="#000000" Opacity="0.22"/>
+                                    </Border.Effect>
+                                    <ScrollViewer CanContentScroll="True" VerticalScrollBarVisibility="Auto">
+                                        <StackPanel IsItemsHost="True" KeyboardNavigation.DirectionalNavigation="Cycle"/>
+                                    </ScrollViewer>
+                                </Border>
+                            </Popup>
                         </Grid>
                     </Border>
                     <ControlTemplate.Triggers>
+                        <Trigger Property="HasItems" Value="True">
+                            <Setter TargetName="SubmenuChevron" Property="Visibility" Value="Visible"/>
+                        </Trigger>
                         <Trigger Property="IsHighlighted" Value="True">
                             <Setter TargetName="ItemSurface" Property="Background" Value="{DynamicResource GlassControlHoverBrush}"/>
                             <Setter TargetName="ItemSurface" Property="BorderBrush" Value="{DynamicResource GlassLineBrush}"/>
+                            <Setter TargetName="SubmenuChevron" Property="Stroke" Value="{DynamicResource TextPrimaryBrush}"/>
+                        </Trigger>
+                        <Trigger Property="IsSubmenuOpen" Value="True">
+                            <Setter TargetName="ItemSurface" Property="Background" Value="{DynamicResource GlassControlHoverBrush}"/>
+                            <Setter TargetName="ItemSurface" Property="BorderBrush" Value="{DynamicResource GlassLineBrush}"/>
+                            <Setter TargetName="SubmenuChevron" Property="Stroke" Value="{DynamicResource TextPrimaryBrush}"/>
                         </Trigger>
                         <Trigger Property="IsEnabled" Value="False">
                             <Setter Property="Opacity" Value="0.4"/>
@@ -661,7 +862,7 @@
                             CornerRadius="8"
                             Padding="{TemplateBinding Padding}">
                         <Border.Effect>
-                            <DropShadowEffect BlurRadius="18" ShadowDepth="4" Direction="270" Color="#0F172A" Opacity="0.16"/>
+                            <DropShadowEffect BlurRadius="18" ShadowDepth="4" Direction="270" Color="#000000" Opacity="0.22"/>
                         </Border.Effect>
                         <StackPanel IsItemsHost="True" KeyboardNavigation.DirectionalNavigation="Cycle"/>
                     </Border>

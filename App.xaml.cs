@@ -22,6 +22,17 @@ public partial class App : System.Windows.Application
         }
 
         base.OnStartup(e);
+        // 常驻托盘程序：UI 线程上的偶发异常（如剪贴板被占用）只记录日志，不让整个进程退出
+        DispatcherUnhandledException += (_, args) =>
+        {
+            LogDebug($"Unhandled UI exception: {args.Exception}");
+            args.Handled = true;
+        };
+        TaskScheduler.UnobservedTaskException += (_, args) =>
+        {
+            LogDebug($"Unobserved task exception: {args.Exception}");
+            args.SetObserved();
+        };
 
         var selfTestIndex = Array.IndexOf(e.Args, "--self-test");
         if (selfTestIndex >= 0)
@@ -42,12 +53,19 @@ public partial class App : System.Windows.Application
             var showSettings = e.Args.Contains("--preview-settings", StringComparer.OrdinalIgnoreCase);
             var showCustomSettings = e.Args.Contains("--preview-custom", StringComparer.OrdinalIgnoreCase);
             var showQuickLook = e.Args.Contains("--preview-quicklook", StringComparer.OrdinalIgnoreCase);
+            var showQr = e.Args.Contains("--preview-qr", StringComparer.OrdinalIgnoreCase);
+            var previewLight = e.Args.Contains("--preview-light", StringComparer.OrdinalIgnoreCase);
+            var previewDark = e.Args.Contains("--preview-dark", StringComparer.OrdinalIgnoreCase);
+            var filterIndex = Array.IndexOf(e.Args, "--preview-filter");
+            var previewFilter = filterIndex >= 0 && filterIndex + 1 < e.Args.Length ? e.Args[filterIndex + 1] : null;
             var previewWindow = new MainWindow(keepVisibleForQa: true)
             {
                 Left = -20000,
                 Top = -20000,
                 ShowActivated = false
             };
+            if (previewLight) previewWindow.SetPreviewTheme("light");
+            else if (previewDark) previewWindow.SetPreviewTheme("dark");
             MainWindow = previewWindow;
             previewWindow.Show();
             _ = Dispatcher.BeginInvoke(async () =>
@@ -55,7 +73,7 @@ public partial class App : System.Windows.Application
                 var exitCode = 0;
                 try
                 {
-                    await previewWindow.RenderPreviewAsync(outputPath, showSettings, showCustomSettings, showQuickLook);
+                    await previewWindow.RenderPreviewAsync(outputPath, showSettings, showCustomSettings, showQuickLook, showQr, previewFilter);
                 }
                 catch (Exception exception)
                 {
@@ -139,7 +157,11 @@ public partial class App : System.Windows.Application
     {
         try
         {
-            File.AppendAllText(Path.Combine(Path.GetTempPath(), "ditto-flow-debug.log"), $"{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff} [{Environment.ProcessId}]: {message}\r\n");
+            var logPath = Path.Combine(Path.GetTempPath(), "ditto-flow-debug.log");
+            // 日志超过 2MB 时轮换一次，避免常驻进程的调试日志无限增长
+            var info = new FileInfo(logPath);
+            if (info.Exists && info.Length > 2 * 1024 * 1024) File.Move(logPath, logPath + ".old", overwrite: true);
+            File.AppendAllText(logPath, $"{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff} [{Environment.ProcessId}]: {message}\r\n");
         }
         catch { }
     }

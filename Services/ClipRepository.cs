@@ -16,7 +16,7 @@ public sealed class ClipRepository
         {
             DataSource = DatabasePath,
             Mode = SqliteOpenMode.ReadWriteCreate,
-            Cache = SqliteCacheMode.Shared,
+            Cache = SqliteCacheMode.Private,
             Pooling = true,
             DefaultTimeout = 5
         }.ToString();
@@ -73,7 +73,15 @@ public sealed class ClipRepository
             var keywords = search.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
             for (var i = 0; i < keywords.Length; i++)
             {
-                clauses.Add($"(c.text LIKE $search_{i} ESCAPE '\\' COLLATE NOCASE OR c.source_app LIKE $search_{i} ESCAPE '\\' COLLATE NOCASE)");
+                var kw = keywords[i];
+                if (kw.StartsWith('@') && kw.Length > 1)
+                {
+                    clauses.Add($"c.source_app LIKE $search_{i} ESCAPE '\\' COLLATE NOCASE");
+                }
+                else
+                {
+                    clauses.Add($"(c.text LIKE $search_{i} ESCAPE '\\' COLLATE NOCASE OR c.source_app LIKE $search_{i} ESCAPE '\\' COLLATE NOCASE)");
+                }
             }
         }
         clauses.Add(filter switch
@@ -87,7 +95,8 @@ public sealed class ClipRepository
         });
         if (cursor is not null)
         {
-            clauses.Add("(c.created_at < $cursorTime OR (c.created_at = $cursorTime AND c.id < $cursorId))");
+            // 排序键是 (is_pinned, created_at, id)，游标必须包含 is_pinned，否则置顶项结束的页会漏掉较新的普通项
+            clauses.Add("(c.is_pinned < $cursorPinned OR (c.is_pinned = $cursorPinned AND (c.created_at < $cursorTime OR (c.created_at = $cursorTime AND c.id < $cursorId))))");
         }
 
         var where = string.Join(" AND ", clauses);
@@ -107,6 +116,7 @@ public sealed class ClipRepository
         {
             command.Parameters.AddWithValue("$cursorTime", cursor.Value.CreatedAtUnixMilliseconds);
             command.Parameters.AddWithValue("$cursorId", cursor.Value.Id);
+            command.Parameters.AddWithValue("$cursorPinned", cursor.Value.IsPinned ? 1 : 0);
         }
 
         var items = new List<ClipItem>(limit + 1);
@@ -123,10 +133,11 @@ public sealed class ClipRepository
         {
             items.RemoveAt(items.Count - 1);
             var last = items[^1];
-            nextCursor = new ClipCursor(last.CreatedAt.ToUnixTimeMilliseconds(), last.Id);
+            nextCursor = new ClipCursor(last.CreatedAt.ToUnixTimeMilliseconds(), last.Id, last.IsPinned);
         }
 
-        var total = await CountAsync(connection, search, filter, cancellationToken);
+        // 翻页时总数不变，只在第一页统计，避免每页都对全表做一次 LIKE 扫描
+        var total = cursor is null ? await CountAsync(connection, search, filter, cancellationToken) : -1;
         return new ClipPage(items, nextCursor, total);
     }
 
@@ -372,7 +383,6 @@ public sealed class ClipRepository
             CREATE INDEX IF NOT EXISTS clips_order ON clips(created_at DESC, id DESC);
             CREATE INDEX IF NOT EXISTS clips_kind ON clips(kind, created_at DESC, id DESC);
             CREATE INDEX IF NOT EXISTS clips_favorite ON clips(is_favorite, created_at DESC, id DESC);
-            CREATE INDEX IF NOT EXISTS clips_pinned ON clips(is_pinned DESC, created_at DESC, id DESC);
             """;
         command.ExecuteNonQuery();
 
@@ -386,6 +396,11 @@ public sealed class ClipRepository
         {
             // Column already exists
         }
+
+        // 旧版数据库没有 is_pinned 列，索引必须在补列之后再建，否则升级时启动即崩溃
+        using var indexCmd = connection.CreateCommand();
+        indexCmd.CommandText = "CREATE INDEX IF NOT EXISTS clips_pinned ON clips(is_pinned DESC, created_at DESC, id DESC);";
+        indexCmd.ExecuteNonQuery();
     }
 
     private static async Task<ClipWriteResult> InsertSnapshotAsync(
@@ -515,7 +530,15 @@ public sealed class ClipRepository
             var keywords = search.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
             for (var i = 0; i < keywords.Length; i++)
             {
-                clauses.Add($"(text LIKE $search_{i} ESCAPE '\\' COLLATE NOCASE OR source_app LIKE $search_{i} ESCAPE '\\' COLLATE NOCASE)");
+                var kw = keywords[i];
+                if (kw.StartsWith('@') && kw.Length > 1)
+                {
+                    clauses.Add($"source_app LIKE $search_{i} ESCAPE '\\' COLLATE NOCASE");
+                }
+                else
+                {
+                    clauses.Add($"(text LIKE $search_{i} ESCAPE '\\' COLLATE NOCASE OR source_app LIKE $search_{i} ESCAPE '\\' COLLATE NOCASE)");
+                }
             }
         }
         clauses.Add(filter switch
@@ -540,7 +563,12 @@ public sealed class ClipRepository
             var keywords = search.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
             for (var i = 0; i < keywords.Length; i++)
             {
-                var escaped = keywords[i].Replace("\\", "\\\\").Replace("%", "\\%").Replace("_", "\\_");
+                var kw = keywords[i];
+                if (kw.StartsWith('@') && kw.Length > 1)
+                {
+                    kw = kw[1..];
+                }
+                var escaped = kw.Replace("\\", "\\\\").Replace("%", "\\%").Replace("_", "\\_");
                 command.Parameters.AddWithValue($"$search_{i}", $"%{escaped}%");
             }
         }

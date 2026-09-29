@@ -53,6 +53,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     private DateTimeOffset _previousForegroundCapturedAt;
     private bool _runtimeInitialized;
     private bool _isExiting;
+    private bool _isPinnedOnTop;
     private bool _suppressSearchRefresh;
     private bool _suppressFilterChange;
     private bool _suppressSettingsChange;
@@ -77,6 +78,10 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     private ClipItem? _currentPreviewItem;
     private DispatcherTimer? _toastTimer;
     private DateTimeOffset _lastShownAt = DateTimeOffset.MinValue;
+    private readonly PasteQueueManager _pasteQueue;
+    private PasteQueueHud? _pasteHud;
+    private string? _detectedQrText;
+    private Func<string>? _currentQuickFormatAction;
 
     public MainWindow(bool keepVisibleForQa)
     {
@@ -86,6 +91,23 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         _writer = new ClipboardWriter(_repository, _monitor);
         _migration = new DittoMigrationService(_repository);
         _settings = new AppSettings();
+        _pasteQueue = new PasteQueueManager(_writer, Dispatcher);
+        _pasteQueue.StepChanged += (cur, total, item) =>
+        {
+            EnsurePasteHud().ShowStep(cur, total, item.DisplayText);
+            ShowToast($"连粘流水线: ({cur}/{total}) 已就绪", "\uE8A5");
+        };
+        _pasteQueue.Completed += (total) =>
+        {
+            EnsurePasteHud().ShowCompleted(total);
+            ShowToast($"连粘流水线已全部完成 (共 {total} 项)", "\uE73E");
+        };
+        _pasteQueue.Cancelled += () =>
+        {
+            EnsurePasteHud().ShowCancelled();
+            ShowToast("连粘流水线已取消", "\uE711");
+        };
+
         Commands =
         [
             new("显示全部", "清除筛选", "\uE8A9", "all"),
@@ -104,6 +126,8 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         SynchronizeSettingsControls();
         _settingsControlsReady = true;
     }
+
+    private PasteQueueHud EnsurePasteHud() => _pasteHud ??= new PasteQueueHud();
 
     public ObservableCollection<ClipItem> Items { get; } = [];
     public ObservableCollection<CommandItem> Commands { get; }
@@ -167,10 +191,11 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         if (_runtimeInitialized) return;
         var helper = new WindowInteropHelper(this);
         _windowHandle = helper.EnsureHandle();
+        _writer.OwnerWindow = _windowHandle;
         _windowSource = HwndSource.FromHwnd(_windowHandle);
         if (_windowSource?.CompositionTarget is { } compositionTarget)
             compositionTarget.BackgroundColor = Colors.Transparent;
-        NativeMethods.EnableAcrylicBackdrop(_windowHandle);
+        NativeMethods.SetWindowMatteAndCorners(_windowHandle, _isDarkModeApplied);
         _windowSource?.AddHook(WindowMessageHook);
         NativeMethods.AddClipboardFormatListener(_windowHandle);
         RegisterInitialHotkey();
@@ -183,6 +208,25 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         InitializeTrayIcon();
         _runtimeInitialized = true;
         _ = InitializeDataAsync();
+        _ = Task.Run(() => CleanTempImageCache(TimeSpan.FromHours(12)));
+    }
+
+    // “复制为文件”/拖拽导出的截图会落到 %TEMP%，可能含敏感内容：启动时清理过期文件，退出时清理拖拽缓存
+    private static void CleanTempImageCache(TimeSpan maxAge)
+    {
+        foreach (var folder in new[] { "Cache", "DragCache" })
+        {
+            try
+            {
+                var dir = new DirectoryInfo(Path.Combine(Path.GetTempPath(), "DittoFlow", folder));
+                if (!dir.Exists) continue;
+                foreach (var file in dir.EnumerateFiles("*.png"))
+                {
+                    try { if (DateTime.UtcNow - file.LastWriteTimeUtc >= maxAge) file.Delete(); } catch { }
+                }
+            }
+            catch { }
+        }
     }
 
     private async Task InitializeDataAsync()
@@ -214,7 +258,9 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             _previousForegroundCapturedAt = DateTimeOffset.UtcNow;
         }
         _lastShownAt = DateTimeOffset.UtcNow;
+        _idleTrimTimer?.Stop();
         CheckAutoTheme();
+        _themeAutoCheckTimer?.Start();
         PositionBottomCenter();
         App.LogDebug($"ShowPanel: Left={Left}, Top={Top}, Width={ActualWidth}, Height={ActualHeight}, Topmost={Topmost}, IsVisible={IsVisible}");
         Topmost = true;
@@ -228,17 +274,17 @@ public partial class MainWindow : Window, INotifyPropertyChanged
 
         if (!_keepVisibleForQa && !Environment.GetCommandLineArgs().Contains("--qa", StringComparer.OrdinalIgnoreCase))
         {
-            var fadeIn = new System.Windows.Media.Animation.DoubleAnimation(0.0, 1.0, new Duration(TimeSpan.FromMilliseconds(160)))
+            var fadeIn = new System.Windows.Media.Animation.DoubleAnimation(0.0, 1.0, new Duration(TimeSpan.FromMilliseconds(220)))
             {
                 EasingFunction = new System.Windows.Media.Animation.CubicEase { EasingMode = System.Windows.Media.Animation.EasingMode.EaseOut }
             };
-            var slideUp = new System.Windows.Media.Animation.DoubleAnimation(10.0, 0.0, new Duration(TimeSpan.FromMilliseconds(160)))
+            var slideUp = new System.Windows.Media.Animation.DoubleAnimation(24.0, 0.0, new Duration(TimeSpan.FromMilliseconds(260)))
             {
-                EasingFunction = new System.Windows.Media.Animation.CubicEase { EasingMode = System.Windows.Media.Animation.EasingMode.EaseOut }
+                EasingFunction = new System.Windows.Media.Animation.BackEase { EasingMode = System.Windows.Media.Animation.EasingMode.EaseOut, Amplitude = 0.28 }
             };
-            var scale = new System.Windows.Media.Animation.DoubleAnimation(0.97, 1.0, new Duration(TimeSpan.FromMilliseconds(160)))
+            var scale = new System.Windows.Media.Animation.DoubleAnimation(0.92, 1.0, new Duration(TimeSpan.FromMilliseconds(260)))
             {
-                EasingFunction = new System.Windows.Media.Animation.CubicEase { EasingMode = System.Windows.Media.Animation.EasingMode.EaseOut }
+                EasingFunction = new System.Windows.Media.Animation.BackEase { EasingMode = System.Windows.Media.Animation.EasingMode.EaseOut, Amplitude = 0.28 }
             };
 
             RootGlass.BeginAnimation(UIElement.OpacityProperty, fadeIn);
@@ -250,6 +296,18 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         SearchBox.Focus();
         Keyboard.Focus(SearchBox);
         SearchBox.SelectAll();
+        _pendingRowEntrance = !_keepVisibleForQa;
+        // 历史没有变化且列表就是当前查询的结果时，不再每次唤出都整页重查数据库，只刷新相对时间
+        if (!_hasDeferredNewest && !_isLoading && Items.Count > 0 && Items.Count <= PageSize
+            && string.Equals(_loadedSearch, CurrentQuery(), StringComparison.Ordinal)
+            && string.Equals(_loadedFilter, _filter, StringComparison.Ordinal))
+        {
+            foreach (var item in Items) item.RefreshRelativeTime();
+            SelectedItem ??= Items.FirstOrDefault();
+            if (SelectedItem is not null) ClipList.ScrollIntoView(SelectedItem);
+            if (_pendingRowEntrance) { _pendingRowEntrance = false; AnimateRowsEntrance(); }
+            return;
+        }
         await LoadFirstPageAsync(true);
     }
 
@@ -260,7 +318,13 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         SearchBox.CaretIndex = value.Length;
     }
 
-    public async Task RenderPreviewAsync(string outputPath, bool showSettings, bool showCustomSettings = false, bool showQuickLook = false)
+    public void SetPreviewTheme(string mode)
+    {
+        _settings.ThemeMode = mode;
+        ApplyAppearanceSettings();
+    }
+
+    public async Task RenderPreviewAsync(string outputPath, bool showSettings, bool showCustomSettings = false, bool showQuickLook = false, bool showQr = false, string? switchFilter = null)
     {
         RootGlass.BeginAnimation(UIElement.OpacityProperty, null);
         WindowTranslate.BeginAnimation(TranslateTransform.YProperty, null);
@@ -271,6 +335,14 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         WindowScale.ScaleX = 1.0;
         WindowScale.ScaleY = 1.0;
         await LoadFirstPageAsync(false);
+        if (switchFilter is not null)
+        {
+            // 走真实的点击路径：滑块动画 + 行错峰入场，用于离屏验证动画结束后的最终状态
+            await Dispatcher.Yield(DispatcherPriority.Background);
+            var chip = FilterBar.Children.OfType<RadioButton>().FirstOrDefault(candidate => Equals(candidate.Tag, switchFilter));
+            if (chip is not null) chip.IsChecked = true;
+            await Task.Delay(300);
+        }
         SettingsPanel.Visibility = showSettings ? Visibility.Visible : Visibility.Collapsed;
         if (showSettings)
         {
@@ -284,13 +356,21 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         else if (showQuickLook && Items.Count > 0)
         {
             await ShowPreviewAnimated(Items[0]);
+            PreviewPanel.BeginAnimation(UIElement.OpacityProperty, null);
+            PreviewSheetTranslate.BeginAnimation(TranslateTransform.YProperty, null);
+            PreviewSheetScale.BeginAnimation(ScaleTransform.ScaleXProperty, null);
+            PreviewSheetScale.BeginAnimation(ScaleTransform.ScaleYProperty, null);
             PreviewPanel.Opacity = 1.0;
             PreviewSheetTranslate.Y = 0;
             PreviewSheetScale.ScaleX = 1.0;
             PreviewSheetScale.ScaleY = 1.0;
+            if (showQr)
+            {
+                ToggleQrOverlayButton_Click(this, new RoutedEventArgs());
+            }
         }
         UpdateLayout();
-        await Task.Delay(250);
+        await Task.Delay(900); // 等待行操作按钮错峰弹出动画 (最长约 700ms) 结束后再截图
         await Dispatcher.Yield(DispatcherPriority.Render);
         var dpi = VisualTreeHelper.GetDpi(this);
         var bitmap = new RenderTargetBitmap(
@@ -322,6 +402,8 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         {
             var page = await _repository.GetClipsAsync(query, filter, null, PageSize, _searchCancellation?.Token ?? default);
             if (requestVersion != _loadRequestVersion) return;
+            StopScrollTicker();
+            _targetScrollOffset = -1;
             Items.Clear();
             foreach (var item in page.Items) { item.RowNumber = Items.Count + 1; Items.Add(item); }
             _nextCursor = page.NextCursor;
@@ -331,6 +413,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             _hasDeferredNewest = _historyRevision != historyRevision;
             SelectedItem = selectedId is null ? Items.FirstOrDefault() : Items.FirstOrDefault(item => item.Id == selectedId) ?? Items.FirstOrDefault();
             UpdateResultState();
+            if (_pendingRowEntrance) { _pendingRowEntrance = false; AnimateRowsEntrance(); }
             await LoadVisibleThumbnailsAsync();
             if (_hasDeferredNewest && IsVisible && (_clipScrollViewer?.VerticalOffset ?? 0) <= 1)
                 _ = Dispatcher.BeginInvoke(new Action(() => _ = LoadFirstPageAsync(true)), DispatcherPriority.Background);
@@ -356,7 +439,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             if (requestVersion != _loadRequestVersion) return;
             foreach (var item in page.Items) { item.RowNumber = Items.Count + 1; Items.Add(item); }
             _nextCursor = page.NextCursor;
-            _totalCount = page.TotalCount;
+            if (page.TotalCount >= 0) _totalCount = page.TotalCount;
             UpdateResultState();
             await LoadVisibleThumbnailsAsync();
         }
@@ -378,7 +461,21 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     private void UpdateResultState()
     {
         ResultSummary = _nextCursor is null ? $"{_totalCount} 项" : $"已显示 {Items.Count} / {_totalCount} 项";
-        EmptyState.Visibility = Items.Count == 0 && CommandPanel.Visibility != Visibility.Visible ? Visibility.Visible : Visibility.Collapsed;
+        var showEmpty = Items.Count == 0 && CommandPanel.Visibility != Visibility.Visible;
+        var wasEmptyVisible = EmptyState.Visibility == Visibility.Visible;
+        EmptyState.Visibility = showEmpty ? Visibility.Visible : Visibility.Collapsed;
+        if (showEmpty && !wasEmptyVisible) AnimateEmptyState();
+    }
+
+    // 空状态出现时：整体淡入上浮，图标弹性放大
+    private void AnimateEmptyState()
+    {
+        var ease = new System.Windows.Media.Animation.BackEase { EasingMode = System.Windows.Media.Animation.EasingMode.EaseOut, Amplitude = 0.5 };
+        EmptyState.BeginAnimation(UIElement.OpacityProperty, new System.Windows.Media.Animation.DoubleAnimation(0, 1, new Duration(TimeSpan.FromMilliseconds(240))));
+        EmptyStateTranslate.BeginAnimation(TranslateTransform.YProperty, new System.Windows.Media.Animation.DoubleAnimation(12, 0, new Duration(TimeSpan.FromMilliseconds(360))) { EasingFunction = ease });
+        var iconEase = new System.Windows.Media.Animation.ElasticEase { EasingMode = System.Windows.Media.Animation.EasingMode.EaseOut, Oscillations = 1, Springiness = 4 };
+        EmptyIconScale.BeginAnimation(ScaleTransform.ScaleXProperty, new System.Windows.Media.Animation.DoubleAnimation(0.5, 1, new Duration(TimeSpan.FromMilliseconds(560))) { EasingFunction = iconEase });
+        EmptyIconScale.BeginAnimation(ScaleTransform.ScaleYProperty, new System.Windows.Media.Animation.DoubleAnimation(0.5, 1, new Duration(TimeSpan.FromMilliseconds(560))) { EasingFunction = iconEase });
     }
 
     private IntPtr WindowMessageHook(IntPtr hwnd, int message, IntPtr wParam, IntPtr lParam, ref bool handled)
@@ -472,7 +569,8 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         EmptyState.Visibility = Visibility.Collapsed;
         if (_suppressSearchRefresh) return;
         _searchCancellation?.Cancel();
-        if (commandMode) { CommandList.SelectedIndex = 0; return; }
+        // 置空已取消的 CTS，否则命令模式里执行的筛选/刷新会拿到已取消的 token 而静默失败
+        if (commandMode) { _searchCancellation = null; CommandList.SelectedIndex = 0; return; }
         SelectedItem = null;
         _searchCancellation = new CancellationTokenSource();
         try { await Task.Delay(140, _searchCancellation.Token); await LoadFirstPageAsync(false); }
@@ -495,8 +593,60 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         if (_suppressFilterChange || !IsLoaded || sender is not RadioButton { Tag: string filter }) return;
         _filter = filter;
         SectionTitle = FilterTitle(filter);
-        AnimateListTransition();
+        MoveFilterIndicator(animate: true);
+        _pendingRowEntrance = true;
         await LoadFirstPageAsync(false);
+    }
+
+    private void FilterBar_SizeChanged(object sender, SizeChangedEventArgs e) => MoveFilterIndicator(animate: false);
+
+    // 把强调色滑块移动到当前选中的分类芯片下方；animate=false 用于首次布局/尺寸变化时直接对齐
+    private void MoveFilterIndicator(bool animate)
+    {
+        var chip = FilterBar.Children.OfType<RadioButton>().FirstOrDefault(candidate => candidate.IsChecked == true);
+        if (chip is null || chip.ActualWidth <= 0) return;
+        var x = chip.TransformToAncestor(FilterBar).Transform(new System.Windows.Point(0, 0)).X;
+        if (!animate)
+        {
+            FilterIndicatorTranslate.BeginAnimation(TranslateTransform.XProperty, null);
+            FilterIndicator.BeginAnimation(WidthProperty, null);
+            FilterIndicatorTranslate.X = x;
+            FilterIndicator.Width = chip.ActualWidth;
+            return;
+        }
+        var ease = new System.Windows.Media.Animation.BackEase { EasingMode = System.Windows.Media.Animation.EasingMode.EaseOut, Amplitude = 0.32 };
+        var duration = new Duration(TimeSpan.FromMilliseconds(340));
+        FilterIndicatorTranslate.BeginAnimation(TranslateTransform.XProperty, new System.Windows.Media.Animation.DoubleAnimation(x, duration) { EasingFunction = ease });
+        FilterIndicator.BeginAnimation(WidthProperty, new System.Windows.Media.Animation.DoubleAnimation(chip.ActualWidth, duration) { EasingFunction = ease });
+    }
+
+    private bool _pendingRowEntrance;
+
+    // 列表重新载入后，可见的行依次淡入上浮（错峰 28ms），只作用于当前已生成的行容器，开销很小
+    private void AnimateRowsEntrance()
+    {
+        if (!IsVisible || Items.Count == 0) return;
+        ClipList.UpdateLayout();
+        var order = 0;
+        for (var index = 0; index < Items.Count && order < 12; index++)
+        {
+            if (ClipList.ItemContainerGenerator.ContainerFromIndex(index) is not ListViewItem row || !row.IsVisible) continue;
+            var delay = TimeSpan.FromMilliseconds(28 * order++);
+            var fade = new System.Windows.Media.Animation.DoubleAnimationUsingKeyFrames();
+            fade.KeyFrames.Add(new System.Windows.Media.Animation.DiscreteDoubleKeyFrame(0, System.Windows.Media.Animation.KeyTime.FromTimeSpan(TimeSpan.Zero)));
+            fade.KeyFrames.Add(new System.Windows.Media.Animation.DiscreteDoubleKeyFrame(0, System.Windows.Media.Animation.KeyTime.FromTimeSpan(delay)));
+            fade.KeyFrames.Add(new System.Windows.Media.Animation.EasingDoubleKeyFrame(1, System.Windows.Media.Animation.KeyTime.FromTimeSpan(delay + TimeSpan.FromMilliseconds(220)),
+                new System.Windows.Media.Animation.CubicEase { EasingMode = System.Windows.Media.Animation.EasingMode.EaseOut }));
+            var rise = new System.Windows.Media.Animation.DoubleAnimationUsingKeyFrames();
+            rise.KeyFrames.Add(new System.Windows.Media.Animation.DiscreteDoubleKeyFrame(14, System.Windows.Media.Animation.KeyTime.FromTimeSpan(TimeSpan.Zero)));
+            rise.KeyFrames.Add(new System.Windows.Media.Animation.DiscreteDoubleKeyFrame(14, System.Windows.Media.Animation.KeyTime.FromTimeSpan(delay)));
+            rise.KeyFrames.Add(new System.Windows.Media.Animation.EasingDoubleKeyFrame(0, System.Windows.Media.Animation.KeyTime.FromTimeSpan(delay + TimeSpan.FromMilliseconds(320)),
+                new System.Windows.Media.Animation.BackEase { EasingMode = System.Windows.Media.Animation.EasingMode.EaseOut, Amplitude = 0.4 }));
+            var translate = new TranslateTransform();
+            row.RenderTransform = translate;
+            row.BeginAnimation(UIElement.OpacityProperty, fade);
+            translate.BeginAnimation(TranslateTransform.YProperty, rise);
+        }
     }
 
     private void AnimateListTransition()
@@ -641,15 +791,36 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         if (_filter == "favorite" && !item.IsFavorite) await LoadFirstPageAsync(false);
     }
 
+    private static T? FindVisualParent<T>(DependencyObject? child) where T : DependencyObject
+    {
+        while (child != null)
+        {
+            if (child is T parent) return parent;
+            child = VisualTreeHelper.GetParent(child);
+        }
+        return null;
+    }
+
     private void MoreButton_Click(object sender, RoutedEventArgs e)
     {
         if (sender is not Button button) return;
+        if (button.DataContext is ClipItem clip)
+        {
+            SelectedItem = clip;
+            if (!ClipList.SelectedItems.Contains(clip))
+            {
+                ClipList.SelectedItems.Clear();
+                ClipList.SelectedItems.Add(clip);
+            }
+        }
         var menu = (ContextMenu)Resources["SharedClipContextMenu"];
         var transformable = SelectedItem?.IsTransformable == true;
         foreach (var item in menu.Items.OfType<MenuItem>().Where(item => Equals(item.Tag, "Transform")))
             item.IsEnabled = transformable;
+        button.ContextMenu = menu;
         menu.PlacementTarget = button;
         menu.Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom;
+        menu.IsOpen = false;
         menu.IsOpen = true;
     }
 
@@ -701,15 +872,23 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         _dragPendingOnSelectedItem = false;
         _dragPendingItem = null;
 
-        if (e.OriginalSource is DependencyObject source &&
-            ItemsControl.ContainerFromElement(ClipList, source) is ListViewItem item &&
-            item.IsSelected)
+        if (e.OriginalSource is DependencyObject source)
         {
-            // 如果点击的是已经选中的条目，拦截默认按下取消选择的行为，以等待后续可能的拖拽
-            _dragPendingOnSelectedItem = true;
-            _dragPendingItem = item;
-            _dragPendingModifier = Keyboard.Modifiers;
-            e.Handled = true;
+            // 如果用户点击的是按钮、可交互徽章或已有右键菜单的元素，绝不拦截拖拽，允许原生 Click 事件顺利派发
+            if (FindVisualParent<System.Windows.Controls.Primitives.ButtonBase>(source) != null ||
+                (source is FrameworkElement fe && (fe.Cursor == System.Windows.Input.Cursors.Hand || fe.ContextMenu != null)))
+            {
+                return;
+            }
+
+            if (ItemsControl.ContainerFromElement(ClipList, source) is ListViewItem item && item.IsSelected)
+            {
+                // 如果用户按住的是已经选中的条目行体，拦截默认按下取消选择的行为，以等待后续可能的拖拽
+                _dragPendingOnSelectedItem = true;
+                _dragPendingItem = item;
+                _dragPendingModifier = Keyboard.Modifiers;
+                e.Handled = true;
+            }
         }
     }
 
@@ -872,12 +1051,203 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         }
     }
 
+    private async void CopyClipButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement fe && fe.DataContext is ClipItem item)
+        {
+            SelectedItem = item;
+        }
+        await CopySelectedAsync();
+    }
+
     private async void PreviewSelectedMenu_Click(object sender, RoutedEventArgs e)
     {
         if (SelectedItem is not null) await ShowPreviewAnimated(SelectedItem);
     }
 
+    private void QuickKeyPill_Click(object sender, RoutedEventArgs e)
+    {
+        ShowToast("💡 按键盘数字键 1~9 即可秒速粘贴对应编号的项目", "\uE765");
+    }
+
+    private async void PreviewPill_Click(object sender, RoutedEventArgs e)
+    {
+        if (SelectedItem is not null) await ShowPreviewAnimated(SelectedItem);
+    }
+
+    private async void PastePill_Click(object sender, RoutedEventArgs e)
+    {
+        await PasteSelectedAsync();
+    }
+
+    private async void CopyPill_Click(object sender, RoutedEventArgs e)
+    {
+        if (ClipList.SelectedItems.Count > 1) await BatchMergeSelectedAsync();
+        else if (SelectedItem is not null) await CopySelectedAsync();
+    }
+
+    private async void FavoritePill_Click(object sender, RoutedEventArgs e)
+    {
+        if (SelectedItem is not null) await TogglePinItemAsync(SelectedItem);
+    }
+
+    private async void RefreshSummary_MouseLeftButtonUp(object sender, MouseButtonEventArgs e)
+    {
+        var spin = new System.Windows.Media.Animation.DoubleAnimation(0.0, 360.0, new Duration(TimeSpan.FromMilliseconds(450)))
+        {
+            EasingFunction = new System.Windows.Media.Animation.CubicEase { EasingMode = System.Windows.Media.Animation.EasingMode.EaseOut }
+        };
+        RefreshIconRotate.BeginAnimation(RotateTransform.AngleProperty, spin);
+        await LoadFirstPageAsync(true);
+        ShowToast("✨ 列表已刷新", "\uE72C");
+    }
+
     private async void MergeSelectedMenu_Click(object sender, RoutedEventArgs e) => await BatchMergeSelectedAsync();
+
+    private async void StartPasteQueue_Click(object sender, RoutedEventArgs e)
+    {
+        var selected = ClipList.SelectedItems.OfType<ClipItem>().OrderBy(x => x.RowNumber).ToList();
+        if (selected.Count == 0 && SelectedItem is not null)
+        {
+            selected.Add(SelectedItem);
+        }
+        if (selected.Count == 0)
+        {
+            ShowToast("请选择要加入连粘队列的记录");
+            return;
+        }
+        HidePanel();
+        await _pasteQueue.StartQueueAsync(selected);
+    }
+
+    private async void MergeFormatMenu_Click(object sender, RoutedEventArgs e)
+    {
+        var selected = ClipList.SelectedItems.OfType<ClipItem>().OrderBy(x => x.RowNumber).Select(x => x.Text).ToList();
+        if (selected.Count == 0 && SelectedItem is not null)
+        {
+            selected.Add(SelectedItem.Text);
+        }
+        if (selected.Count == 0) return;
+
+        string tag = (sender as MenuItem)?.Tag as string ?? "DoubleLine";
+        string merged = tag switch
+        {
+            "SingleLine" => TextTransforms.MergeSingleLine(selected),
+            "Comma" => TextTransforms.MergeComma(selected),
+            "Space" => TextTransforms.MergeSpace(selected),
+            "SqlIn" => TextTransforms.MergeSqlIn(selected),
+            "MarkdownList" => TextTransforms.ToMarkdownList(string.Join("\n", selected)),
+            "NumberedList" => TextTransforms.ToNumberedList(string.Join("\n", selected)),
+            _ => TextTransforms.MergeTexts(selected)
+        };
+
+        await _writer.CopyTextAsync(merged);
+        string label = tag switch
+        {
+            "SingleLine" => "紧凑单换行",
+            "Comma" => "逗号分隔",
+            "Space" => "空格分隔",
+            "SqlIn" => "SQL IN 格式",
+            "MarkdownList" => "Markdown 列表",
+            "NumberedList" => "有序数字列表",
+            _ => "默认换行"
+        };
+        ShowToast($"✨ 已按 [{label}] 合并复制 {selected.Count} 条记录");
+    }
+
+    private async void FormatToolMenu_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not MenuItem { Tag: string tag } || SelectedItem is null) return;
+        var text = SelectedItem.Text;
+        if (string.IsNullOrEmpty(text)) return;
+
+        string result = tag switch
+        {
+            "UrlEncode" => TextTransforms.UrlEncode(text),
+            "UrlDecode" => TextTransforms.UrlDecode(text),
+            "Base64Encode" => TextTransforms.Base64Encode(text),
+            "Base64Decode" => TextTransforms.Base64Decode(text),
+            "TimestampToDate" => TextTransforms.TimestampToDate(text),
+            "DateToTimestamp" => TextTransforms.DateToTimestamp(text),
+            "ToMarkdownList" => TextTransforms.ToMarkdownList(text),
+            "ToNumberedList" => TextTransforms.ToNumberedList(text),
+            _ => text
+        };
+
+        await _writer.CopyTextAsync(result);
+        ShowToast("已转换格式并复制到剪贴板");
+    }
+
+    private void SourceAppBadge_MouseLeftButtonUp(object sender, MouseButtonEventArgs e)
+    {
+        if (sender is FrameworkElement { DataContext: ClipItem item } && !string.IsNullOrWhiteSpace(item.SourceApp))
+        {
+            e.Handled = true;
+            var clean = item.SourceApp.Replace(".exe", "", StringComparison.OrdinalIgnoreCase).Trim();
+            SearchBox.Text = $"@{clean} ";
+            SearchBox.Focus();
+            SearchBox.CaretIndex = SearchBox.Text.Length;
+        }
+    }
+
+    private void ToggleQrOverlayButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (QrCodeOverlay.Visibility == Visibility.Visible)
+        {
+            QrCodeOverlay.Visibility = Visibility.Collapsed;
+            return;
+        }
+        var text = PreviewTextBox.Text;
+        if (string.IsNullOrWhiteSpace(text)) return;
+        var qr = QrCodeService.GenerateQrCode(text, 220);
+        if (qr is not null)
+        {
+            GeneratedQrImage.Source = qr;
+            QrCodeOverlay.Visibility = Visibility.Visible;
+        }
+    }
+
+    private void CloseQrOverlayButton_Click(object sender, RoutedEventArgs e) =>
+        QrCodeOverlay.Visibility = Visibility.Collapsed;
+
+    private async void CopyQrCodeTextButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (!string.IsNullOrWhiteSpace(_detectedQrText))
+        {
+            await _writer.CopyTextAsync(_detectedQrText);
+            ShowToast("已复制二维码内容");
+        }
+    }
+
+    private void OpenQrCodeUrlButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (!string.IsNullOrWhiteSpace(_detectedQrText))
+        {
+            try
+            {
+                Process.Start(new ProcessStartInfo(_detectedQrText) { UseShellExecute = true });
+            }
+            catch (Exception ex)
+            {
+                ShowToast("打开链接失败");
+                Debug.WriteLine(ex);
+            }
+        }
+    }
+
+    private async void FormatActionQuickBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (_currentQuickFormatAction is not null)
+        {
+            var result = _currentQuickFormatAction();
+            if (!string.IsNullOrWhiteSpace(result))
+            {
+                PreviewTextBox.Text = result;
+                await _writer.CopyTextAsync(result);
+                ShowToast("已转换并复制到剪贴板");
+            }
+        }
+    }
 
     private async Task BatchMergeSelectedAsync()
     {
@@ -926,6 +1296,12 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             PreviewSheetScale.ScaleX = 1.0;
             PreviewSheetScale.ScaleY = 1.0;
             LargeImagePreview.Source = null;
+            QrCodeOverlay.Visibility = Visibility.Collapsed;
+            QrCodeDetectedBanner.Visibility = Visibility.Collapsed;
+            FormatActionBanner.Visibility = Visibility.Collapsed;
+            GeneratedQrImage.Source = null;
+            _detectedQrText = null;
+            _currentQuickFormatAction = null;
         };
         PreviewPanel.BeginAnimation(UIElement.OpacityProperty, fadeOut);
         PreviewSheetTranslate.BeginAnimation(TranslateTransform.YProperty, slideDown);
@@ -934,6 +1310,10 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     private async Task ShowPreviewAnimated(ClipItem item)
     {
         _currentPreviewItem = item;
+        _detectedQrText = null;
+        _currentQuickFormatAction = null;
+        QrCodeOverlay.Visibility = Visibility.Collapsed;
+        GeneratedQrImage.Source = null;
         PreviewTitle.Text = item.Kind == ClipKind.Image ? "图像原图预览" : "文本与智能分析";
         PreviewMetaText.Text = $"{item.SourceApp} · {item.RelativeTime}";
 
@@ -945,15 +1325,40 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             CopyDIBButton.Visibility = Visibility.Visible;
             CopyFormattedTextButton.Visibility = Visibility.Collapsed;
             CopyPlainTextButton.Visibility = Visibility.Collapsed;
+            ToggleQrOverlayButton.Visibility = Visibility.Collapsed;
+            QrCodeDetectedBanner.Visibility = Visibility.Collapsed;
 
             var imgData = await _repository.GetImageDataAsync(item.Id);
             if (imgData is not null)
             {
-                var bmp = ImageCodec.DecodeBitmap(imgData.Data, imgData.Format == "CF_DIB");
+                var isDib = imgData.Format == "CF_DIB";
+                // 预览区约 520px 宽：按 DPI 限制解码尺寸，超大截图不再整张常驻内存
+                var previewPixels = (int)Math.Ceiling(540 * VisualTreeHelper.GetDpi(this).DpiScaleX);
+                var bmp = await Task.Run(() => ImageCodec.DecodePreview(imgData.Data, isDib, previewPixels));
+                if (_currentPreviewItem?.Id != item.Id) return;
                 LargeImagePreview.Source = bmp;
-                var (w, h) = ImageCodec.GetImageDimensions(imgData.Data, imgData.Format == "CF_DIB");
+                var (w, h) = ImageCodec.GetImageDimensions(imgData.Data, isDib);
                 var sizeStr = ImageCodec.FormatFileSize(imgData.Data.Length);
                 ImageDetailInfo.Text = $"{w} × {h} · {sizeStr}";
+
+                // 二维码识别在后台进行：缩到最宽 1600px 足够识别屏幕截图里的码，避免 4K 图全尺寸解码占用上百 MB
+                if (bmp is not null)
+                {
+                    _ = Task.Run(() => QrCodeService.DecodeFromBitmap(ImageCodec.DecodePreview(imgData.Data, isDib, 1600))).ContinueWith(t =>
+                    {
+                        if (t.IsCompletedSuccessfully && !string.IsNullOrWhiteSpace(t.Result) && _currentPreviewItem?.Id == item.Id)
+                        {
+                            Dispatcher.Invoke(() =>
+                            {
+                                _detectedQrText = t.Result;
+                                QrCodeDetectedText.Text = t.Result;
+                                QrCodeDetectedBanner.Visibility = Visibility.Visible;
+                                bool isUrl = t.Result.StartsWith("http://", StringComparison.OrdinalIgnoreCase) || t.Result.StartsWith("https://", StringComparison.OrdinalIgnoreCase);
+                                OpenQrCodeUrlButton.Visibility = isUrl ? Visibility.Visible : Visibility.Collapsed;
+                            });
+                        }
+                    });
+                }
             }
         }
         else
@@ -964,19 +1369,51 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             CopyDIBButton.Visibility = Visibility.Collapsed;
             CopyFormattedTextButton.Visibility = Visibility.Visible;
             CopyPlainTextButton.Visibility = Visibility.Visible;
+            ToggleQrOverlayButton.Visibility = Visibility.Visible;
+            QrCodeDetectedBanner.Visibility = Visibility.Collapsed;
 
             item.IsMasked = false;
             PreviewTextBox.Text = item.Text;
 
+            // Smart Format inspection
             if (TextTransforms.IsJson(item.Text))
             {
                 JsonBanner.Visibility = Visibility.Visible;
+                FormatActionBanner.Visibility = Visibility.Collapsed;
+            }
+            else if (TextTransforms.IsBase64(item.Text))
+            {
+                JsonBanner.Visibility = Visibility.Collapsed;
+                FormatActionBanner.Visibility = Visibility.Visible;
+                FormatActionHint.Text = "🔐 检测到 Base64 编码数据";
+                FormatActionQuickText.Text = "Base64 解码并复制";
+                _currentQuickFormatAction = () => TextTransforms.Base64Decode(item.Text);
+            }
+            else if (TextTransforms.IsUrlEncoded(item.Text))
+            {
+                JsonBanner.Visibility = Visibility.Collapsed;
+                FormatActionBanner.Visibility = Visibility.Visible;
+                FormatActionHint.Text = "🔗 检测到 URL 编码字符 (%xx)";
+                FormatActionQuickText.Text = "URL 解码并复制";
+                _currentQuickFormatAction = () => TextTransforms.UrlDecode(item.Text);
+            }
+            else if (TextTransforms.IsUnixTimestamp(item.Text, out var ts, out var isMs))
+            {
+                var dateStr = TextTransforms.TimestampToDate(item.Text);
+                JsonBanner.Visibility = Visibility.Collapsed;
+                FormatActionBanner.Visibility = Visibility.Visible;
+                FormatActionHint.Text = $"⏰ Unix 时间戳 ➔ {dateStr}";
+                FormatActionQuickText.Text = "复制本地日期时间";
+                _currentQuickFormatAction = () => dateStr;
             }
             else
             {
                 JsonBanner.Visibility = Visibility.Collapsed;
+                FormatActionBanner.Visibility = Visibility.Collapsed;
             }
 
+            _selectedTokenChips.Clear();
+            UpdateTokenSelectionBar();
             WordChipsPanel.Children.Clear();
             var tokens = SmartTokenizer.Tokenize(item.Text);
             if (tokens.Count > 0)
@@ -984,16 +1421,25 @@ public partial class MainWindow : Window, INotifyPropertyChanged
                 TokenizerContainer.Visibility = Visibility.Visible;
                 foreach (var token in tokens)
                 {
-                    var chipBtn = new Button
+                    var tb = new TextBlock
                     {
-                        Style = FindResource("WordChipButton") as Style,
-                        Content = token,
-                        Margin = new Thickness(2, 2, 2, 2),
-                        Tag = token,
-                        ToolTip = $"点击复制词块: {token}"
+                        Text = token,
+                        FontSize = 11.5,
+                        VerticalAlignment = System.Windows.VerticalAlignment.Center,
+                        HorizontalAlignment = System.Windows.HorizontalAlignment.Center
                     };
-                    chipBtn.Click += WordChip_Click;
-                    WordChipsPanel.Children.Add(chipBtn);
+                    var chip = new Border
+                    {
+                        CornerRadius = new CornerRadius(7),
+                        Padding = new Thickness(8, 3, 8, 3),
+                        Margin = new Thickness(3, 2, 3, 2),
+                        Cursor = System.Windows.Input.Cursors.Hand,
+                        Tag = token,
+                        ToolTip = $"点击或按住划选: {token}",
+                        Child = tb
+                    };
+                    SetChipSelected(chip, false);
+                    WordChipsPanel.Children.Add(chip);
                 }
             }
             else
@@ -1023,13 +1469,269 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         PreviewSheetScale.BeginAnimation(ScaleTransform.ScaleYProperty, scale);
     }
 
-    private async void WordChip_Click(object sender, RoutedEventArgs e)
+    private readonly List<Border> _selectedTokenChips = [];
+    private bool _isBrushingTokens;
+    private System.Windows.Point _brushStartPoint;
+    private Border? _brushStartChip;
+    private bool _hasBrushMoved;
+
+    private void SetChipSelected(Border chip, bool selected)
     {
-        if (sender is Button { Tag: string token })
+        if (chip.Child is TextBlock tb)
         {
-            await _writer.CopyTextAsync(token);
-            ShowToast($"已复制词块: {token}");
+            if (selected)
+            {
+                chip.Background = System.Windows.Application.Current.FindResource("AccentBrush") as System.Windows.Media.Brush ?? System.Windows.Media.Brushes.DodgerBlue;
+                chip.BorderBrush = System.Windows.Application.Current.FindResource("AccentBrush") as System.Windows.Media.Brush ?? System.Windows.Media.Brushes.DodgerBlue;
+                chip.BorderThickness = new Thickness(1);
+                tb.Foreground = System.Windows.Media.Brushes.White;
+                tb.FontWeight = FontWeights.SemiBold;
+            }
+            else
+            {
+                chip.Background = System.Windows.Application.Current.FindResource("NumberBadgeBrush") as System.Windows.Media.Brush ?? System.Windows.Application.Current.FindResource("SurfaceBrush") as System.Windows.Media.Brush;
+                chip.BorderBrush = System.Windows.Application.Current.FindResource("BorderBrush") as System.Windows.Media.Brush;
+                chip.BorderThickness = new Thickness(1);
+                tb.Foreground = System.Windows.Application.Current.FindResource("TextPrimaryBrush") as System.Windows.Media.Brush;
+                tb.FontWeight = FontWeights.Normal;
+            }
         }
+    }
+
+    private Border? FindChipAtPoint(System.Windows.Point pt)
+    {
+        foreach (UIElement child in WordChipsPanel.Children)
+        {
+            if (child is Border chip)
+            {
+                var transform = chip.TransformToAncestor(WordChipsPanel);
+                var bounds = transform.TransformBounds(new System.Windows.Rect(0, 0, chip.ActualWidth, chip.ActualHeight));
+                if (bounds.Contains(pt)) return chip;
+            }
+        }
+        return null;
+    }
+
+    private void UpdateTokenSelectionBar()
+    {
+        if (_selectedTokenChips.Count > 0)
+        {
+            TokenActionBar.Visibility = Visibility.Visible;
+            TokenSelectedCountText.Text = $"已划选 {_selectedTokenChips.Count} 个词语";
+            var tokens = _selectedTokenChips.Select(c => c.Tag as string).Where(s => !string.IsNullOrEmpty(s));
+            TokenSelectedPreviewText.Text = string.Join(" ", tokens);
+        }
+        else
+        {
+            TokenActionBar.Visibility = Visibility.Collapsed;
+            TokenSelectedPreviewText.Text = string.Empty;
+        }
+    }
+
+    private void ClearTokenSelection()
+    {
+        foreach (var chip in _selectedTokenChips)
+        {
+            SetChipSelected(chip, false);
+        }
+        _selectedTokenChips.Clear();
+        UpdateTokenSelectionBar();
+    }
+
+    private void TokenizerContainer_PreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+    {
+        if (e.OriginalSource is DependencyObject d)
+        {
+            var clickedChip = FindVisualParent<Border>(d);
+            if (clickedChip != null && WordChipsPanel.Children.Contains(clickedChip))
+            {
+                return;
+            }
+            if (FindVisualParent<System.Windows.Controls.Primitives.ButtonBase>(d) != null)
+            {
+                return;
+            }
+        }
+        ClearTokenSelection();
+    }
+
+    private void WordChipsPanel_PreviewMouseRightButtonDown(object sender, MouseButtonEventArgs e)
+    {
+        ClearTokenSelection();
+    }
+
+    private void WordChipsPanel_PreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+    {
+        var pt = e.GetPosition(WordChipsPanel);
+        var hitChip = FindChipAtPoint(pt);
+
+        // 双击词块：直接复制该词，不改变划选状态
+        if (e.ClickCount >= 2 && hitChip?.Tag is string token)
+        {
+            _isBrushingTokens = false;
+            _ = CopyTokenAsync(token);
+            e.Handled = true;
+            return;
+        }
+
+        _brushStartPoint = pt;
+        _brushStartChip = hitChip;
+        _hasBrushMoved = false;
+        _brushAdditive = (Keyboard.Modifiers & ModifierKeys.Control) != 0;
+
+        // 普通按下 = 开始一次全新的选取（与文本选取一致）；按住 Ctrl 则在已有选取上追加/反选
+        if (!_brushAdditive) ClearTokenSelection();
+        _brushBaseSelection.Clear();
+        _brushBaseSelection.AddRange(_selectedTokenChips);
+
+        if (hitChip != null)
+        {
+            if (_brushAdditive && _brushBaseSelection.Contains(hitChip))
+            {
+                _brushBaseSelection.Remove(hitChip);
+                _selectedTokenChips.Remove(hitChip);
+                SetChipSelected(hitChip, false);
+                _brushStartChip = null; // Ctrl 点击已选词 = 反选，不作为划选起点
+            }
+            else
+            {
+                AddChipToSelection(hitChip);
+            }
+            UpdateTokenSelectionBar();
+        }
+
+        _isBrushingTokens = true;
+        WordChipsPanel.CaptureMouse();
+        e.Handled = true;
+    }
+
+    private void WordChipsPanel_PreviewMouseMove(object sender, System.Windows.Input.MouseEventArgs e)
+    {
+        if (!_isBrushingTokens) return;
+        if (e.LeftButton != MouseButtonState.Pressed)
+        {
+            EndTokenBrush();
+            return;
+        }
+        var pt = e.GetPosition(WordChipsPanel);
+
+        if (!_hasBrushMoved)
+        {
+            if (Math.Abs(pt.X - _brushStartPoint.X) <= 4 && Math.Abs(pt.Y - _brushStartPoint.Y) <= 4) return;
+            _hasBrushMoved = true;
+        }
+
+        var currentChip = FindChipAtPoint(pt);
+        if (currentChip == null) return;
+        // 从空白处开始划：以第一个划到的词作为起点
+        _brushStartChip ??= currentChip;
+
+        int idxStart = WordChipsPanel.Children.IndexOf(_brushStartChip);
+        int idxCurrent = WordChipsPanel.Children.IndexOf(currentChip);
+        if (idxStart < 0 || idxCurrent < 0) return;
+
+        // 选取结果 = 按下前的基础选取 ∪ [起点, 当前] 连续区间；往回划时区间收缩，多出的词自动取消
+        var range = new HashSet<Border>();
+        for (int i = Math.Min(idxStart, idxCurrent); i <= Math.Max(idxStart, idxCurrent); i++)
+        {
+            if (WordChipsPanel.Children[i] is Border chip) range.Add(chip);
+        }
+
+        foreach (var chip in _selectedTokenChips.ToList())
+        {
+            if (!range.Contains(chip) && !_brushBaseSelection.Contains(chip))
+            {
+                _selectedTokenChips.Remove(chip);
+                SetChipSelected(chip, false);
+            }
+        }
+        foreach (UIElement child in WordChipsPanel.Children)
+        {
+            if (child is Border chip && range.Contains(chip)) AddChipToSelection(chip);
+        }
+        UpdateTokenSelectionBar();
+    }
+
+    private void WordChipsPanel_PreviewMouseLeftButtonUp(object sender, MouseButtonEventArgs e)
+    {
+        if (!_isBrushingTokens) return;
+        EndTokenBrush();
+        e.Handled = true;
+    }
+
+    private readonly List<Border> _brushBaseSelection = [];
+    private bool _brushAdditive;
+
+    private void AddChipToSelection(Border chip)
+    {
+        if (_selectedTokenChips.Contains(chip)) return;
+        _selectedTokenChips.Add(chip);
+        SetChipSelected(chip, true);
+    }
+
+    private void EndTokenBrush()
+    {
+        _isBrushingTokens = false; // 先置位，避免 ReleaseMouseCapture 触发 LostMouseCapture 重入
+        _hasBrushMoved = false;
+        _brushStartChip = null;
+        _brushBaseSelection.Clear();
+        if (WordChipsPanel.IsMouseCaptured) WordChipsPanel.ReleaseMouseCapture();
+        // 保持选取顺序与原文顺序一致，便于合并复制
+        var ordered = WordChipsPanel.Children.OfType<Border>().Where(_selectedTokenChips.Contains).ToList();
+        _selectedTokenChips.Clear();
+        _selectedTokenChips.AddRange(ordered);
+        UpdateTokenSelectionBar();
+    }
+
+    private async Task CopyTokenAsync(string token)
+    {
+        await _writer.CopyTextAsync(token);
+        ShowToast($"已复制词块: {token}");
+    }
+
+    private void WordChipsPanel_LostMouseCapture(object sender, System.Windows.Input.MouseEventArgs e)
+    {
+        // 拖划中途窗口失焦 / 弹窗抢走捕获时，干净结束本次划选
+        if (_isBrushingTokens) EndTokenBrush();
+    }
+
+    private void WordChipsPanel_MouseLeave(object sender, System.Windows.Input.MouseEventArgs e)
+    {
+        if (_isBrushingTokens && e.LeftButton != MouseButtonState.Pressed) EndTokenBrush();
+    }
+
+    private void SelectAllTokensButton_Click(object sender, RoutedEventArgs e)
+    {
+        _selectedTokenChips.Clear();
+        foreach (UIElement child in WordChipsPanel.Children)
+        {
+            if (child is Border chip)
+            {
+                _selectedTokenChips.Add(chip);
+                SetChipSelected(chip, true);
+            }
+        }
+        UpdateTokenSelectionBar();
+    }
+
+    private void ClearTokenSelectionButton_Click(object sender, RoutedEventArgs e) => ClearTokenSelection();
+
+    private async void CopySelectedTokensButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_selectedTokenChips.Count == 0) return;
+        var joined = string.Join(" ", _selectedTokenChips.Select(c => c.Tag as string).Where(s => !string.IsNullOrEmpty(s)));
+        await _writer.CopyTextAsync(joined);
+        ShowToast($"✨ 已合并复制 {_selectedTokenChips.Count} 个词语");
+    }
+
+    private async void PasteSelectedTokensButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_selectedTokenChips.Count == 0) return;
+        var joined = string.Join(" ", _selectedTokenChips.Select(c => c.Tag as string).Where(s => !string.IsNullOrEmpty(s)));
+        await _writer.CopyTextAsync(joined);
+        ClosePreviewAnimated();
+        HidePanel();
+        await _writer.PasteTextAsync(joined, _previousForeground);
     }
 
     private async void FormatJsonButton_Click(object sender, RoutedEventArgs e)
@@ -1102,43 +1804,85 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         }
     }
 
+    private int _toastVersion;
+
     private void ShowToast(string message, string icon = "\uE73E")
     {
+        var version = ++_toastVersion;
         ToastText.Text = message;
         ToastIcon.Text = icon;
+        var wasVisible = ToastBorder.Visibility == Visibility.Visible;
         ToastBorder.Visibility = Visibility.Visible;
-        ToastBorder.Opacity = 1.0;
+        // 弹出：从下方 10px、0.86 倍弹性放大淡入；已显示时只做一次轻微“跳动”提示内容更新
+        var pop = new System.Windows.Media.Animation.BackEase { EasingMode = System.Windows.Media.Animation.EasingMode.EaseOut, Amplitude = 0.55 };
+        var from = wasVisible ? 0.95 : 0.86;
+        ToastBorder.BeginAnimation(UIElement.OpacityProperty, new System.Windows.Media.Animation.DoubleAnimation(1.0, new Duration(TimeSpan.FromMilliseconds(160))));
+        ToastScale.BeginAnimation(ScaleTransform.ScaleXProperty, new System.Windows.Media.Animation.DoubleAnimation(from, 1.0, new Duration(TimeSpan.FromMilliseconds(320))) { EasingFunction = pop });
+        ToastScale.BeginAnimation(ScaleTransform.ScaleYProperty, new System.Windows.Media.Animation.DoubleAnimation(from, 1.0, new Duration(TimeSpan.FromMilliseconds(320))) { EasingFunction = pop });
+        ToastTranslate.BeginAnimation(TranslateTransform.YProperty, new System.Windows.Media.Animation.DoubleAnimation(wasVisible ? 0 : 10, 0, new Duration(TimeSpan.FromMilliseconds(320))) { EasingFunction = pop });
 
         _toastTimer?.Stop();
         _toastTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1800) };
         _toastTimer.Tick += (_, _) =>
         {
             _toastTimer.Stop();
-            var fade = new System.Windows.Media.Animation.DoubleAnimation(1.0, 0.0, new Duration(TimeSpan.FromMilliseconds(200)));
-            fade.Completed += (_, _) =>
-            {
-                ToastBorder.Visibility = Visibility.Collapsed;
-                ToastBorder.Opacity = 1.0;
-            };
+            var fade = new System.Windows.Media.Animation.DoubleAnimation(0.0, new Duration(TimeSpan.FromMilliseconds(220)));
+            // 新 toast 在淡出期间出现时，旧淡出的 Completed 不能把新 toast 收起
+            fade.Completed += (_, _) => { if (version == _toastVersion) ToastBorder.Visibility = Visibility.Collapsed; };
             ToastBorder.BeginAnimation(UIElement.OpacityProperty, fade);
+            ToastTranslate.BeginAnimation(TranslateTransform.YProperty, new System.Windows.Media.Animation.DoubleAnimation(6, new Duration(TimeSpan.FromMilliseconds(220)))
+            {
+                EasingFunction = new System.Windows.Media.Animation.CubicEase { EasingMode = System.Windows.Media.Animation.EasingMode.EaseIn }
+            });
         };
         _toastTimer.Start();
     }
 
     private async void DeleteSelectedMenu_Click(object sender, RoutedEventArgs e) => await DeleteSelectedAsync();
 
+    private bool _isDeleting;
+
     private async Task DeleteSelectedAsync()
     {
         var selected = SelectedItem;
-        if (selected is null) return;
-        var index = Items.IndexOf(selected);
-        await _repository.DeleteAsync(selected.Id);
-        Items.Remove(selected);
-        _totalCount = Math.Max(0, _totalCount - 1);
-        RenumberItems();
-        SelectedItem = Items.Count == 0 ? null : Items[Math.Clamp(index, 0, Items.Count - 1)];
-        UpdateResultState();
+        if (selected is null || _isDeleting) return;
+        _isDeleting = true;
+        try
+        {
+            var index = Items.IndexOf(selected);
+            await _repository.DeleteAsync(selected.Id);
+            await AnimateRowRemovalAsync(selected);
+            Items.Remove(selected);
+            _totalCount = Math.Max(0, _totalCount - 1);
+            RenumberItems();
+            SelectedItem = Items.Count == 0 ? null : Items[Math.Clamp(index, 0, Items.Count - 1)];
+            UpdateResultState();
+        }
+        finally { _isDeleting = false; }
     }
+
+    // 删除时行先向右滑出并淡出，再从列表移除；结束后复位容器，避免回收复用时残留透明状态
+    private Task AnimateRowRemovalAsync(ClipItem item)
+    {
+        if (!IsVisible || ClipList.ItemContainerGenerator.ContainerFromItem(item) is not ListViewItem row) return Task.CompletedTask;
+        var completion = new TaskCompletionSource();
+        var duration = new Duration(TimeSpan.FromMilliseconds(170));
+        var ease = new System.Windows.Media.Animation.CubicEase { EasingMode = System.Windows.Media.Animation.EasingMode.EaseIn };
+        var translate = new TranslateTransform();
+        row.RenderTransform = translate;
+        var fade = new System.Windows.Media.Animation.DoubleAnimation(0, duration) { EasingFunction = ease };
+        fade.Completed += (_, _) =>
+        {
+            row.BeginAnimation(UIElement.OpacityProperty, null);
+            row.Opacity = 1;
+            row.RenderTransform = Transform.Identity;
+            completion.TrySetResult();
+        };
+        translate.BeginAnimation(TranslateTransform.XProperty, new System.Windows.Media.Animation.DoubleAnimation(48, duration) { EasingFunction = ease });
+        row.BeginAnimation(UIElement.OpacityProperty, fade);
+        return completion.Task;
+    }
+
     private async void ClipList_MouseDoubleClick(object sender, MouseButtonEventArgs e)
     {
         if (e.OriginalSource is not DependencyObject source || ItemsControl.ContainerFromElement(ClipList, source) is not ListViewItem { DataContext: ClipItem item }) return;
@@ -1182,6 +1926,8 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             return;
         }
 
+        // 列表在滚动途中变短（筛选/搜索/删除/重载）时目标可能永远到不了，这里每帧重新夹取，避免 Rendering 回调常驻
+        _targetScrollOffset = Math.Clamp(_targetScrollOffset, 0, _clipScrollViewer.ScrollableHeight);
         double current = _clipScrollViewer.VerticalOffset;
         double diff = _targetScrollOffset - current;
 
@@ -1234,15 +1980,8 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         {
             try
             {
-                var image = await _repository.GetImageDataAsync(item.Id);
-                if (image is not null)
-                {
-                    var thumb = ImageCodec.DecodeThumbnail(image.Data, image.Format == "CF_DIB", width: 64);
-                    if (thumb is not null)
-                    {
-                        item.Thumbnail = thumb;
-                    }
-                }
+                var thumb = await DecodeThumbnailOffThreadAsync(item.Id);
+                if (thumb is not null) item.Thumbnail = thumb;
             }
             catch (Exception exception)
             {
@@ -1260,17 +1999,30 @@ public partial class MainWindow : Window, INotifyPropertyChanged
 
     private async Task LoadThumbnailAsync(ClipItem item)
     {
-        var image = await _repository.GetImageDataAsync(item.Id);
-        if (image is not null) item.Thumbnail = ImageCodec.DecodeThumbnail(image.Data, image.Format == "CF_DIB", width: 64);
+        var thumb = await DecodeThumbnailOffThreadAsync(item.Id);
+        if (thumb is not null) item.Thumbnail = thumb;
+    }
+
+    /// <summary>读库 + 解码都在线程池完成，只把已 Freeze 的小图交回 UI 线程，滚动/唤出时不再卡顿。</summary>
+    private Task<BitmapSource?> DecodeThumbnailOffThreadAsync(long clipId)
+    {
+        // 缩略图显示 38px，按当前 DPI 解码到刚好够用的像素，避免放大发虚也不浪费内存
+        var pixelWidth = (int)Math.Ceiling(38 * VisualTreeHelper.GetDpi(this).DpiScaleX) + 2;
+        return Task.Run(async () =>
+        {
+            var image = await _repository.GetImageDataAsync(clipId).ConfigureAwait(false);
+            return image is null ? null : ImageCodec.DecodeThumbnail(image.Data, image.Format == "CF_DIB", pixelWidth);
+        });
     }
 
     private async void Window_PreviewKeyDown(object sender, System.Windows.Input.KeyEventArgs e)
     {
         if (e.Key == Key.Escape)
         {
-            if (PreviewPanel.Visibility == Visibility.Visible) { ClosePreviewAnimated(); }
+            if (QrCodeOverlay.Visibility == Visibility.Visible) { QrCodeOverlay.Visibility = Visibility.Collapsed; }
+            else if (PreviewPanel.Visibility == Visibility.Visible) { ClosePreviewAnimated(); }
             else if (SettingsPanel.Visibility == Visibility.Visible) { CloseSettingsAnimated(); }
-            else HidePanel();
+            else HidePanel(force: true);
             e.Handled = true; return;
         }
         if (PreviewPanel.Visibility == Visibility.Visible)
@@ -1287,60 +2039,88 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         {
             if (e.Key == Key.Down) { CommandList.SelectedIndex = Math.Min(CommandList.SelectedIndex + 1, Commands.Count - 1); CommandList.ScrollIntoView(CommandList.SelectedItem); e.Handled = true; return; }
             if (e.Key == Key.Up) { CommandList.SelectedIndex = Math.Max(CommandList.SelectedIndex - 1, 0); CommandList.ScrollIntoView(CommandList.SelectedItem); e.Handled = true; return; }
-            if (e.Key == Key.Enter && CommandList.SelectedItem is CommandItem command) { await RunCommandAsync(command); e.Handled = true; return; }
+            if (e.Key == Key.Enter && CommandList.SelectedItem is CommandItem command) { e.Handled = true; await RunCommandAsync(command); return; }
+        }
+        if (Keyboard.Modifiers == ModifierKeys.Control && e.Key == Key.Q)
+        {
+            StartPasteQueue_Click(this, new RoutedEventArgs());
+            e.Handled = true; return;
         }
         if (Keyboard.Modifiers == ModifierKeys.Control && e.Key == Key.Space) { ToggleRecording(); e.Handled = true; return; }
         if (Keyboard.Modifiers == ModifierKeys.Control && e.Key == Key.Enter)
         {
-            await EnsureCurrentResultsAsync(); await PastePlainTextAsync(); e.Handled = true; return;
+            e.Handled = true; await EnsureCurrentResultsAsync(); await PastePlainTextAsync(); return;
         }
         if (Keyboard.Modifiers == ModifierKeys.Control && e.Key == Key.P)
         {
-            await EnsureCurrentResultsAsync(); if (SelectedItem is not null) await ToggleFavoriteAsync(SelectedItem); e.Handled = true; return;
+            e.Handled = true; await EnsureCurrentResultsAsync(); if (SelectedItem is not null) await ToggleFavoriteAsync(SelectedItem); return;
         }
         if (Keyboard.Modifiers == ModifierKeys.Control && e.Key == Key.T)
         {
-            await EnsureCurrentResultsAsync(); if (SelectedItem is not null) await TogglePinItemAsync(SelectedItem); e.Handled = true; return;
+            e.Handled = true; await EnsureCurrentResultsAsync(); if (SelectedItem is not null) await TogglePinItemAsync(SelectedItem); return;
         }
         if (Keyboard.Modifiers == ModifierKeys.Control && e.Key == Key.C)
         {
+            e.Handled = true;
             await EnsureCurrentResultsAsync();
             if (ClipList.SelectedItems.Count > 1) await BatchMergeSelectedAsync();
             else if (SelectedItem is not null) await CopySelectedAsync();
-            e.Handled = true; return;
+            return;
         }
         if (Keyboard.Modifiers == (ModifierKeys.Control | ModifierKeys.Shift))
         {
-            if (e.Key == Key.C) { await EnsureCurrentResultsAsync(); CopyAsFileMenu_Click(this, null!); e.Handled = true; return; }
-            if (e.Key == Key.F) { await EnsureCurrentResultsAsync(); await PasteTransformedAsync(TextTransforms.CleanWhitespace); e.Handled = true; return; }
+            if (e.Key == Key.C) { e.Handled = true; await EnsureCurrentResultsAsync(); CopyAsFileMenu_Click(this, null!); return; }
+            if (e.Key == Key.F) { e.Handled = true; await EnsureCurrentResultsAsync(); await PasteTransformedAsync(TextTransforms.CleanWhitespace); return; }
             if (e.Key == Key.M)
             {
+                e.Handled = true;
                 await EnsureCurrentResultsAsync();
                 if (ClipList.SelectedItems.Count > 1) await BatchMergeSelectedAsync();
                 else await PasteTransformedAsync(TextTransforms.MergeWhitespace);
-                e.Handled = true; return;
+                return;
             }
-            if (e.Key == Key.U) { await EnsureCurrentResultsAsync(); await PasteTransformedAsync(TextTransforms.ToggleCase); e.Handled = true; return; }
+            if (e.Key == Key.U) { e.Handled = true; await EnsureCurrentResultsAsync(); await PasteTransformedAsync(TextTransforms.ToggleCase); return; }
+        }
+        if (e.Key == Key.F5 || (Keyboard.Modifiers == ModifierKeys.Control && e.Key == Key.R))
+        {
+            e.Handled = true;
+            await LoadFirstPageAsync(true);
+            ShowToast("✨ 列表已刷新", "\uE72C");
+            return;
         }
         if (Keyboard.Modifiers != ModifierKeys.None) return;
-        if (e.Key == Key.Delete && string.IsNullOrEmpty(SearchBox.Text)) { await DeleteSelectedAsync(); e.Handled = true; return; }
+        if (e.Key == Key.Delete && string.IsNullOrEmpty(SearchBox.Text)) { e.Handled = true; await DeleteSelectedAsync(); return; }
         if (e.Key == Key.Space && string.IsNullOrEmpty(SearchBox.Text) && SelectedItem is not null)
         {
+            // 必须在第一个 await 之前标记已处理：await 真正让出后路由已结束，空格会漏进搜索框
+            e.Handled = true;
             await EnsureCurrentResultsAsync();
             if (SelectedItem is not null) await ShowPreviewAnimated(SelectedItem);
-            e.Handled = true; return;
+            return;
         }
-        if (e.Key == Key.Enter) { await EnsureCurrentResultsAsync(); await PasteSelectedAsync(); e.Handled = true; return; }
+        if (e.Key == Key.Enter) { e.Handled = true; await EnsureCurrentResultsAsync(); await PasteSelectedAsync(); return; }
         if (e.Key is Key.Down or Key.Up)
         {
+            e.Handled = true;
             await EnsureCurrentResultsAsync();
             ClipList.SelectedIndex = e.Key == Key.Down ? Math.Min(ClipList.SelectedIndex + 1, Items.Count - 1) : Math.Max(ClipList.SelectedIndex - 1, 0);
             if (ClipList.SelectedItem is not null) ClipList.ScrollIntoView(ClipList.SelectedItem);
-            e.Handled = true; return;
+            return;
+        }
+        if (e.Key is Key.PageDown or Key.PageUp)
+        {
+            e.Handled = true;
+            await EnsureCurrentResultsAsync();
+            int pageSize = 8;
+            int newIndex = e.Key == Key.PageDown ? Math.Min(ClipList.SelectedIndex + pageSize, Items.Count - 1) : Math.Max(ClipList.SelectedIndex - pageSize, 0);
+            ClipList.SelectedIndex = newIndex;
+            if (ClipList.SelectedItem is not null) ClipList.ScrollIntoView(ClipList.SelectedItem);
+            return;
         }
         var keyNum = e.Key switch { >= Key.D1 and <= Key.D9 => e.Key - Key.D1 + 1, >= Key.NumPad1 and <= Key.NumPad9 => e.Key - Key.NumPad1 + 1, _ => -1 };
         if (keyNum >= 1 && keyNum <= 9 && string.IsNullOrEmpty(SearchBox.Text))
         {
+            e.Handled = true;
             await EnsureCurrentResultsAsync();
             var targetItem = Items.FirstOrDefault(it => it.ViewportQuickKey == keyNum);
             if (targetItem is not null)
@@ -1353,7 +2133,6 @@ public partial class MainWindow : Window, INotifyPropertyChanged
                 var fallbackIndex = keyNum - 1;
                 if (fallbackIndex < Items.Count) { SelectedItem = Items[fallbackIndex]; await PasteSelectedAsync(); }
             }
-            e.Handled = true;
         }
     }
 
@@ -1368,6 +2147,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
                 SectionTitle = FilterTitle(command.Key);
                 SelectFilterChip(command.Key);
                 ClearCommandMode();
+                _pendingRowEntrance = true;
                 await LoadFirstPageAsync(false);
                 break;
         }
@@ -1467,6 +2247,38 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         SynchronizeSettingsControls();
     }
 
+    private void PinWindowButton_Click(object sender, RoutedEventArgs e)
+    {
+        _isPinnedOnTop = !_isPinnedOnTop;
+        UpdatePinWindowState();
+        if (_isPinnedOnTop)
+        {
+            ShowToast("📌 已开启常驻置顶 (失去焦点不隐藏)", "\uE840");
+        }
+        else
+        {
+            ShowToast("已取消常驻置顶");
+        }
+    }
+
+    private void UpdatePinWindowState()
+    {
+        if (PinWindowButton == null || PinWindowIcon == null) return;
+        if (_isPinnedOnTop)
+        {
+            Topmost = true;
+            PinWindowButton.Background = System.Windows.Application.Current.FindResource("AccentBrush") as System.Windows.Media.Brush ?? System.Windows.Media.Brushes.DodgerBlue;
+            PinWindowIcon.Fill = System.Windows.Media.Brushes.White;
+            PinWindowButton.ToolTip = "取消常驻置顶 (当前处于置顶状态，失去焦点不隐藏)";
+        }
+        else
+        {
+            PinWindowButton.Background = System.Windows.Media.Brushes.Transparent;
+            PinWindowIcon.Fill = System.Windows.Application.Current.FindResource("TextSecondaryBrush") as System.Windows.Media.Brush ?? System.Windows.Media.Brushes.Gray;
+            PinWindowButton.ToolTip = "常驻置顶窗口 (失去焦点不隐藏)";
+        }
+    }
+
     private void ListDensity_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (_suppressSettingsChange || sender is not ComboBox { IsLoaded: true, SelectedItem: ComboBoxItem item }) return;
@@ -1504,24 +2316,29 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     private void Header_MouseLeftButtonDown(object sender, MouseButtonEventArgs e) { if (e.LeftButton == MouseButtonState.Pressed && e.OriginalSource is not TextBox) DragMove(); }
     private void Window_Deactivated(object? sender, EventArgs e)
     {
+        if (_isPinnedOnTop) return;
         var elapsed = (DateTimeOffset.UtcNow - _lastShownAt).TotalMilliseconds;
         App.LogDebug($"Window_Deactivated called, elapsed={elapsed:F0}ms");
         if (elapsed < 450) return;
         if (!_keepVisibleForQa && !Environment.GetCommandLineArgs().Contains("--qa", StringComparer.OrdinalIgnoreCase) && SettingsPanel.Visibility != Visibility.Visible)
-            Dispatcher.BeginInvoke(HidePanel, DispatcherPriority.Background);
+            Dispatcher.BeginInvoke(() => HidePanel(false), DispatcherPriority.Background);
     }
     private void Window_Closing(object? sender, CancelEventArgs e)
     {
-        if (!_isExiting) { e.Cancel = true; HidePanel(); return; }
+        if (!_isExiting) { e.Cancel = true; HidePanel(force: true); return; }
         if (_runtimeInitialized)
         {
+            _pasteQueue?.Dispose();
+            _pasteHud?.Close();
             _foregroundTracker?.Stop();
             NativeMethods.UnregisterHotKey(_windowHandle, HotkeyId); NativeMethods.RemoveClipboardFormatListener(_windowHandle); _windowSource?.RemoveHook(WindowMessageHook);
         }
         _notifyIcon?.Dispose();
+        try { Directory.Delete(Path.Combine(Path.GetTempPath(), "DittoFlow", "DragCache"), recursive: true); } catch { }
     }
-    private void HidePanel()
+    private void HidePanel(bool force = false)
     {
+        if (_isPinnedOnTop && !force) return;
         App.LogDebug("HidePanel called");
         SaveExcludedApps();
         _searchCancellation?.Cancel(); _searchCancellation = null; _suppressSearchRefresh = true; SearchText = string.Empty; SearchBox.Clear(); _suppressSearchRefresh = false;
@@ -1543,9 +2360,32 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         WindowTranslate.Y = 0;
         WindowScale.ScaleX = 1.0;
         WindowScale.ScaleY = 1.0;
-        Topmost = false;
+        StopScrollTicker();
+        Topmost = _isPinnedOnTop;
         Hide();
-        _ = Dispatcher.BeginInvoke(new Action(TrimWorkingSet), DispatcherPriority.ApplicationIdle);
+        _themeAutoCheckTimer?.Stop();
+        ScheduleIdleTrim();
+    }
+
+    private DispatcherTimer? _idleTrimTimer;
+
+    // 每次隐藏都立刻整理内存会让下一次唤出重新缺页、变慢；改为隐藏后空闲一段时间再整理一次
+    private void ScheduleIdleTrim()
+    {
+        _idleTrimTimer ??= CreateIdleTrimTimer();
+        _idleTrimTimer.Stop();
+        _idleTrimTimer.Start();
+    }
+
+    private DispatcherTimer CreateIdleTrimTimer()
+    {
+        var timer = new DispatcherTimer(DispatcherPriority.ApplicationIdle) { Interval = TimeSpan.FromSeconds(45) };
+        timer.Tick += (_, _) =>
+        {
+            timer.Stop();
+            if (!IsVisible) TrimWorkingSet();
+        };
+        return timer;
     }
 
     private void InitializeTrayIcon()
@@ -1664,7 +2504,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     {
         _themeAutoCheckTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(60) };
         _themeAutoCheckTimer.Tick += (_, _) => CheckAutoTheme();
-        _themeAutoCheckTimer.Start();
+        // 只在面板可见时轮询；隐藏期间停止，唤出时 ShowPanel 会先检查一次再启动
     }
 
     private void CheckAutoTheme()
@@ -1720,61 +2560,84 @@ public partial class MainWindow : Window, INotifyPropertyChanged
 
         if (isDark)
         {
-            // Dark Midnight Slate palette (Linear / Raycast)
-            SetResourceColor("WindowBrush", "#0F172A");
-            SetResourceColor("SurfaceBrush", "#1E293B");
-            SetResourceColor("SurfaceRaisedBrush", "#334155");
-            SetResourceColor("BorderBrush", "#334155");
-            SetResourceColor("GlassChromeBrush", "#0F172A");
-            SetResourceColor("GlassControlBrush", "#1E293B");
-            SetResourceColor("GlassControlHoverBrush", "#334155");
-            SetResourceColor("GlassControlActiveBrush", "#475569");
-            SetResourceColor("GlassLineBrush", "#334155");
-            SetResourceColor("GlassLineSubtleBrush", "#1E293B");
-            SetResourceColor("GlassLineDarkBrush", "#475569");
-            SetResourceColor("ContentBrush", "#0F172A");
-            SetResourceColor("CardBackgroundBrush", "#141D2D");
-            SetResourceColor("CardBorderBrush", "#2A374A");
-            SetResourceColor("CardHoverBrush", "#1E293B");
-            SetResourceColor("SubtleSeparatorBrush", "#2A374A");
-            SetResourceColor("TextPrimaryBrush", "#F8FAFC");
-            SetResourceColor("TextSecondaryBrush", "#94A3B8");
-            SetResourceColor("TextTertiaryBrush", "#64748B");
-            SetResourceColor("TextPlaceholderBrush", "#64748B");
-            SetResourceColor("ItemHoverBrush", "#1A2436");
-            SetResourceColor("ItemSelectedBrush", "#1E3A5F");
+            // Dark Midnight Slate palette (Exact match to reference photo)
+            SetResourceColor("WindowBrush", "#141A26");
+            SetResourceColor("SurfaceBrush", "#1B2332");
+            SetResourceColor("SurfaceRaisedBrush", "#1E2738");
+            SetResourceColor("BorderBrush", "#222D3E");
+            SetResourceColor("GlassChromeBrush", "#141A26");
+            SetResourceColor("GlassControlBrush", "#1B2332");
+            SetResourceColor("GlassControlHoverBrush", "#253144");
+            SetResourceColor("GlassControlActiveBrush", "#2E3D54");
+            SetResourceColor("GlassLineBrush", "#222D3E");
+            SetResourceColor("GlassLineSubtleBrush", "#1C2433");
+            SetResourceColor("GlassLineDarkBrush", "#2E3D54");
+            SetResourceColor("ContentBrush", "#141A26");
+            SetResourceColor("CardBackgroundBrush", "#19202E");
+            SetResourceColor("CardBorderBrush", "#222D3E");
+            SetResourceColor("CardHoverBrush", "#1A2333");
+            SetResourceColor("SubtleSeparatorBrush", "#1C2433");
+            SetResourceColor("OverlayDimBrush", "#66000000");
+            SetResourceColor("TextPrimaryBrush", "#F1F5F9");
+            SetResourceColor("TextSecondaryBrush", "#8292A6");
+            SetResourceColor("TextTertiaryBrush", "#607185");
+            SetResourceColor("TextPlaceholderBrush", "#607185");
+            SetResourceColor("ItemHoverBrush", "#1A2333");
+            SetResourceColor("ItemSelectedBrush", "#162235");
+            SetResourceColor("ItemBorderBrush", "#2563EB");
             SetResourceColor("ItemIndicatorBrush", accentHex);
-            SetResourceColor("ControlInactiveTrackBrush", "#334155");
-            RootGlass.Background = new SolidColorBrush((MediaColor)MediaColorConverter.ConvertFromString("#0F172A"));
+            SetResourceColor("ControlInactiveTrackBrush", "#222D3E");
+            SetResourceColor("NumberBadgeBrush", "#1E2838");
+            SetResourceColor("NumberBadgeActiveBrush", "#1D4ED8");
+            SetResourceColor("NumberBadgeActiveTextBrush", "#FFFFFF");
+            SetResourceColor("TextDocIconBgBrush", "#18263D");
+            SetResourceColor("ShortcutPillBrush", "#1D2638");
+            SetResourceColor("ShortcutPillActiveBrush", "#2563EB");
+            SetResourceColor("ShortcutPillActiveTextBrush", "#FFFFFF");
+            RootGlass.Background = new SolidColorBrush((MediaColor)MediaColorConverter.ConvertFromString("#141A26"));
         }
         else
         {
-            // Light Minimalist palette (Pure Clean White)
-            SetResourceColor("WindowBrush", "#FFFFFF");
-            SetResourceColor("SurfaceBrush", "#F8FAFC");
+            // Light Studio Clean palette (Exact match to reference photo)
+            SetResourceColor("WindowBrush", "#F5F7FA");
+            SetResourceColor("SurfaceBrush", "#EDF2F7");
             SetResourceColor("SurfaceRaisedBrush", "#FFFFFF");
             SetResourceColor("BorderBrush", "#E2E8F0");
-            SetResourceColor("GlassChromeBrush", "#FFFFFF");
-            SetResourceColor("GlassControlBrush", "#F8FAFC");
-            SetResourceColor("GlassControlHoverBrush", "#F1F5F9");
-            SetResourceColor("GlassControlActiveBrush", "#E2E8F0");
+            SetResourceColor("GlassChromeBrush", "#F5F7FA");
+            SetResourceColor("GlassControlBrush", "#EDF2F7");
+            SetResourceColor("GlassControlHoverBrush", "#E2E8F0");
+            SetResourceColor("GlassControlActiveBrush", "#CBD5E1");
             SetResourceColor("GlassLineBrush", "#E2E8F0");
             SetResourceColor("GlassLineSubtleBrush", "#F1F5F9");
             SetResourceColor("GlassLineDarkBrush", "#CBD5E1");
-            SetResourceColor("ContentBrush", "#FFFFFF");
+            SetResourceColor("ContentBrush", "#F5F7FA");
             SetResourceColor("CardBackgroundBrush", "#FFFFFF");
             SetResourceColor("CardBorderBrush", "#E2E8F0");
-            SetResourceColor("CardHoverBrush", "#F8FAFC");
+            SetResourceColor("CardHoverBrush", "#EDF3FA");
             SetResourceColor("SubtleSeparatorBrush", "#F1F5F9");
+            SetResourceColor("OverlayDimBrush", "#35000000");
             SetResourceColor("TextPrimaryBrush", "#0F172A");
-            SetResourceColor("TextSecondaryBrush", "#475569");
+            SetResourceColor("TextSecondaryBrush", "#64748B");
             SetResourceColor("TextTertiaryBrush", "#94A3B8");
             SetResourceColor("TextPlaceholderBrush", "#94A3B8");
-            SetResourceColor("ItemHoverBrush", "#F8FAFC");
-            SetResourceColor("ItemSelectedBrush", "#EFF6FF");
+            SetResourceColor("ItemHoverBrush", "#EDF3FA");
+            SetResourceColor("ItemSelectedBrush", "#EEF5FE");
+            SetResourceColor("ItemBorderBrush", "#3B82F6");
             SetResourceColor("ItemIndicatorBrush", accentHex);
             SetResourceColor("ControlInactiveTrackBrush", "#E2E8F0");
-            RootGlass.Background = new SolidColorBrush((MediaColor)MediaColorConverter.ConvertFromString("#FFFFFF"));
+            SetResourceColor("NumberBadgeBrush", "#EEF2F6");
+            SetResourceColor("NumberBadgeActiveBrush", "#DBEAFE");
+            SetResourceColor("NumberBadgeActiveTextBrush", "#2563EB");
+            SetResourceColor("TextDocIconBgBrush", "#EBF3FE");
+            SetResourceColor("ShortcutPillBrush", "#EEF2F6");
+            SetResourceColor("ShortcutPillActiveBrush", "#DBEAFE");
+            SetResourceColor("ShortcutPillActiveTextBrush", "#2563EB");
+            RootGlass.Background = new SolidColorBrush((MediaColor)MediaColorConverter.ConvertFromString("#F5F7FA"));
+        }
+
+        if (_windowHandle != IntPtr.Zero)
+        {
+            NativeMethods.SetWindowMatteAndCorners(_windowHandle, isDark);
         }
 
         RowHeight = ResolveRowHeight(_settings.ListDensity);
@@ -1796,6 +2659,13 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             System.Windows.Application.Current.Resources[key] = new SolidColorBrush(color);
         }
     }
+
+    internal static string GetThemeWindowColor(bool isDark) => isDark ? "#141A26" : "#F5F7FA";
+    internal static bool IsInteractiveType(Type type) =>
+        typeof(System.Windows.Controls.Primitives.ButtonBase).IsAssignableFrom(type);
+    internal static bool IsInteractiveElement(DependencyObject? obj) =>
+        FindVisualParent<System.Windows.Controls.Primitives.ButtonBase>(obj) != null ||
+        (obj is FrameworkElement fe && (fe.Cursor == System.Windows.Input.Cursors.Hand || fe.ContextMenu != null));
 
     internal static bool ShouldBeDarkMode(string mode)
     {
@@ -1981,6 +2851,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
                 chip.IsChecked = string.Equals(Convert.ToString(chip.Tag), filter, StringComparison.Ordinal);
         }
         finally { _suppressFilterChange = false; }
+        MoveFilterIndicator(animate: IsVisible);
     }
     private static void TrimWorkingSet()
     {
@@ -2003,11 +2874,16 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         if (Items.Count == 0) return;
 
         EnsureScrollViewer();
+        // 以实际生成的行容器位置判断首个可见行，而不是按固定行高估算（真实行高含边框和外边距，估算会让 1~9 对错行）
         int firstVisibleIndex = 0;
-        if (_clipScrollViewer is not null)
+        if (_clipScrollViewer is not null && _clipScrollViewer.VerticalOffset > 1)
         {
-            double rowH = _rowHeight > 0 ? _rowHeight + 2 : 46.0;
-            firstVisibleIndex = Math.Max(0, (int)Math.Floor((_clipScrollViewer.VerticalOffset + 2) / rowH));
+            for (int i = 0; i < Items.Count; i++)
+            {
+                if (ClipList.ItemContainerGenerator.ContainerFromIndex(i) is not FrameworkElement container || !container.IsVisible) continue;
+                var bottom = container.TransformToAncestor(_clipScrollViewer).Transform(new System.Windows.Point(0, container.ActualHeight)).Y;
+                if (bottom > container.ActualHeight / 2) { firstVisibleIndex = i; break; }
+            }
         }
 
         int pageIndex = firstVisibleIndex / 9;
@@ -2034,8 +2910,8 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         {
             Items[index].RowNumber = index + 1;
         }
+        // RowNumber 已经会发出变更通知，不再 Items.Refresh() 重建全部行容器（那会重放所有行动画并造成卡顿）
         UpdateViewportQuickKeys();
-        ClipList.Items.Refresh();
     }
     private void OnPropertyChanged([CallerMemberName] string? propertyName = null) => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(propertyName));
 }

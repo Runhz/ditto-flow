@@ -33,6 +33,20 @@ public static class SelfTestRunner
             checks["toggle_case"] = TextTransforms.ToggleCase("Hello 世界") == "HELLO 世界";
             checks["json_format"] = TextTransforms.IsJson("{\"name\":\"test\"}") && TextTransforms.FormatJson("{\"name\":\"test\"}").Contains("\"name\": \"test\"");
             checks["batch_merge"] = TextTransforms.MergeTexts(["line 1", "line 2"]) == $"line 1{Environment.NewLine}{Environment.NewLine}line 2";
+            checks["url_encode_decode"] = TextTransforms.UrlDecode(TextTransforms.UrlEncode("hello world & 123")) == "hello world & 123";
+            var b64 = TextTransforms.Base64Encode("Antigravity 2.0");
+            checks["base64_encode_decode"] = TextTransforms.IsBase64(b64) && TextTransforms.Base64Decode(b64) == "Antigravity 2.0";
+            checks["timestamp_conversion"] = TextTransforms.IsUnixTimestamp("1727400000", out _, out _) && TextTransforms.TimestampToDate("1727400000").Contains("2024-");
+            checks["custom_merge_formats"] = TextTransforms.MergeSqlIn(["a", "b'c"]) == "'a', 'b''c'"
+                                             && TextTransforms.MergeComma(["1", "2"]) == "1, 2"
+                                             && TextTransforms.MergeSpace(["1", "2"]) == "1 2"
+                                             && TextTransforms.ToMarkdownList($"x{Environment.NewLine}y").Contains("- x")
+                                             && TextTransforms.ToNumberedList($"x{Environment.NewLine}y").Contains("1. x");
+            var testQr = QrCodeService.GenerateQrCode("https://github.com/google/antigravity", 200);
+            var decodedQr = QrCodeService.DecodeFromBitmap(testQr);
+            checks["legacy_schema_upgrade"] = TestLegacySchemaUpgrade();
+            checks["qr_generate_and_decode"] = testQr != null && decodedQr == "https://github.com/google/antigravity";
+
             var tokens = SmartTokenizer.Tokenize("访问 https://github.com 并联系 13800138000 测试分词");
             checks["smart_tokenizer"] = tokens.Contains("https://github.com") && tokens.Contains("13800138000") && tokens.Contains("测试");
             var placement = MainWindow.CalculateBottomCenter(
@@ -48,6 +62,10 @@ public static class SelfTestRunner
                                              && MainWindow.ResolveGlassAlpha("readable") == 0x98
                                              && MainWindow.ResolveRowHeight("compact") == 40
                                              && MainWindow.ResolveRowHeight("comfortable") == 50;
+            checks["obsidian_matte_theme"] = MainWindow.GetThemeWindowColor(true) == "#141A26"
+                                             && MainWindow.GetThemeWindowColor(false) == "#F5F7FA";
+            checks["interactive_element_detection"] = MainWindow.IsInteractiveType(typeof(System.Windows.Controls.Button))
+                                                      && !MainWindow.IsInteractiveType(typeof(System.Windows.Controls.TextBlock));
             checks["custom_hotkey_presets"] = MainWindow.ResolveHotkeyLabel("ctrl_b") == "Ctrl + B"
                                                 && MainWindow.ResolveHotkeyLabel("alt_space") == "Alt + Space"
                                                 && MainWindow.ResolveHotkeyLabel("invalid") is null;
@@ -64,6 +82,7 @@ public static class SelfTestRunner
             checks["gdi_bitmap_capture"] = imageChecks.GdiBitmap;
             checks["dib_capture"] = imageChecks.Dib;
             checks["image_with_text_classification"] = imageChecks.ImageWithText;
+            checks["thumbnail_zero_alpha_dib"] = TestZeroAlphaDibThumbnail();
 
             var testDirectory = Path.Combine(Path.GetTempPath(), $"ditto-flow-tests-{Guid.NewGuid():N}");
             var repository = new ClipRepository(Path.Combine(testDirectory, "history.db"));
@@ -98,6 +117,8 @@ public static class SelfTestRunner
                 checks["literal_wildcard_search"] = literalPage.TotalCount == 1;
                 var multiKeywordPage = await repository.GetClipsAsync("安全 中文", "all", null, 100);
                 checks["multi_keyword_search"] = multiKeywordPage.TotalCount == 1;
+                var appPage = await repository.GetClipsAsync("@测试来源", "all", null, 100);
+                checks["app_source_filter"] = appPage.TotalCount == 1 && appPage.Items[0].SourceApp == "测试来源";
 
                 var duplicate = new ClipboardFormatData("UnicodeText", Encoding.UTF8.GetBytes("pagination item 229"));
                 var duplicateWrite = await repository.AddSnapshotAsync(
@@ -123,6 +144,14 @@ public static class SelfTestRunner
                 await repository.SetPinnedAsync(pinClipId, true);
                 checks["pinned_round_trip"] = await repository.IsPinnedAsync(pinClipId)
                                               && (await repository.GetClipsAsync("", "pinned", null, 100)).TotalCount == 1;
+                // 第一页恰好以置顶项结尾时，下一页不能漏掉比它更新的普通项
+                var pinnedHead = await repository.GetClipsAsync("", "all", null, 1);
+                var afterPinned = pinnedHead.NextCursor is null ? null : await repository.GetClipsAsync("", "all", pinnedHead.NextCursor, 200);
+                var pagedIds = pinnedHead.Items.Concat(afterPinned?.Items ?? []).Select(item => item.Id).ToList();
+                checks["pinned_pagination_complete"] = pinnedHead.Items[0].Id == pinClipId
+                                                       && afterPinned?.Items.Count == 200
+                                                       && pagedIds.Distinct().Count() == pagedIds.Count
+                                                       && afterPinned.Items[0].Id == duplicateWrite.Id;
                 await repository.TrimAsync(100);
                 var trimmedPage = await repository.GetClipsAsync("", "all", null, 200);
                 checks["retention_and_favorite"] = trimmedPage.TotalCount == 102
@@ -215,6 +244,67 @@ public static class SelfTestRunner
             INSERT INTO Data VALUES(2, 2, 'CF_UNICODETEXT', X'00');
             """;
         await command.ExecuteNonQueryAsync();
+    }
+
+    /// <summary>
+    /// 模拟 Snipaste/GDI 截图：32 位 BI_RGB DIB，第 4 字节全为 0。
+    /// 缩略图必须被缩小、不透明且颜色保留（曾出现整张透明的"空白图"）。
+    /// </summary>
+    // 旧版库没有 is_pinned 列：打开时必须先补列再建索引，不能抛异常
+    private static bool TestLegacySchemaUpgrade()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"ditto-flow-legacy-{Guid.NewGuid():N}.db");
+        try
+        {
+            using (var connection = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={path};Pooling=False"))
+            {
+                connection.Open();
+                using var command = connection.CreateCommand();
+                command.CommandText = """
+                    CREATE TABLE clips (id INTEGER PRIMARY KEY AUTOINCREMENT, content_hash TEXT NOT NULL UNIQUE,
+                        text TEXT NOT NULL DEFAULT '', kind TEXT NOT NULL, source_app TEXT NOT NULL DEFAULT '',
+                        created_at INTEGER NOT NULL, is_favorite INTEGER NOT NULL DEFAULT 0, legacy_id INTEGER UNIQUE);
+                    INSERT INTO clips (content_hash, text, kind, created_at) VALUES ('h1', 'legacy row', 'text', 1);
+                    """;
+                command.ExecuteNonQuery();
+            }
+            var repository = new ClipRepository(path);
+            var page = repository.GetClipsAsync("", "all", null, 10).GetAwaiter().GetResult();
+            return page.TotalCount == 1 && page.Items[0].Text == "legacy row" && !page.Items[0].IsPinned;
+        }
+        catch { return false; }
+        finally
+        {
+            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+            foreach (var suffix in new[] { "", "-wal", "-shm" }) { try { File.Delete(path + suffix); } catch { } }
+        }
+    }
+
+    private static bool TestZeroAlphaDibThumbnail()
+    {
+        const int width = 400, height = 200;
+        var dib = new byte[40 + width * height * 4];
+        BitConverter.GetBytes(40).CopyTo(dib, 0);
+        BitConverter.GetBytes(width).CopyTo(dib, 4);
+        BitConverter.GetBytes(height).CopyTo(dib, 8);
+        BitConverter.GetBytes((short)1).CopyTo(dib, 12);
+        BitConverter.GetBytes((short)32).CopyTo(dib, 14);
+        for (var i = 40; i < dib.Length; i += 4)
+        {
+            dib[i] = 0x20;     // B
+            dib[i + 1] = 0x80; // G
+            dib[i + 2] = 0xE0; // R
+            dib[i + 3] = 0x00; // 填充字节
+        }
+
+        var thumb = ImageCodec.DecodeThumbnail(dib, isDib: true, width: 80);
+        var (w, h) = ImageCodec.GetImageDimensions(dib, isDib: true);
+        if (thumb is null || !thumb.IsFrozen || thumb.PixelWidth != 80 || w != width || h != height) return false;
+
+        var pixel = new byte[4];
+        var converted = new FormatConvertedBitmap(thumb, PixelFormats.Bgra32, null, 0);
+        converted.CopyPixels(new Int32Rect(40, 20, 1, 1), pixel, 4, 0);
+        return pixel[3] == 255 && Math.Abs(pixel[2] - 0xE0) < 4 && Math.Abs(pixel[1] - 0x80) < 4 && Math.Abs(pixel[0] - 0x20) < 4;
     }
 
     private static Task<(bool PngStream, bool Bitmap, bool GdiBitmap, bool Dib, bool ImageWithText, ClipboardSnapshot? Snapshot)> TestImageFormatsAsync()
