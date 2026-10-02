@@ -52,7 +52,6 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     private OcrService? _ocr;
     private IntPtr _windowHandle;
     private IntPtr _previousForeground;
-    private DateTimeOffset _previousForegroundCapturedAt;
     private bool _runtimeInitialized;
     private bool _isExiting;
     private bool _isPinnedOnTop;
@@ -91,6 +90,9 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         _repository = new ClipRepository();
         _monitor = new ClipboardMonitor();
         _writer = new ClipboardWriter(_repository, _monitor);
+        // 面板已隐藏，用托盘气泡提示，而不是悄无声息地失败
+        _writer.PasteFailed += message => Dispatcher.BeginInvoke(() =>
+            _notifyIcon?.ShowBalloonTip(3000, "Ditto Flow", message, Forms.ToolTipIcon.Warning));
         _migration = new DittoMigrationService(_repository);
         _settings = new AppSettings();
         _pasteQueue = new PasteQueueManager(_writer, Dispatcher);
@@ -208,8 +210,8 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         _foregroundHook = NativeMethods.SetWinEventHook(
             NativeMethods.EventSystemForeground, NativeMethods.EventSystemForeground, IntPtr.Zero, _foregroundHookProc,
             0, 0, NativeMethods.WineventOutOfContext | NativeMethods.WineventSkipOwnProcess);
-        _previousForeground = NativeMethods.GetForegroundWindow();
-        _previousForegroundCapturedAt = DateTimeOffset.UtcNow;
+        var initialForeground = NativeMethods.GetForegroundWindow();
+        if (IsPasteTarget(initialForeground)) _previousForeground = initialForeground;
         InitializeTrayIcon();
         _runtimeInitialized = true;
         _ = InitializeDataAsync();
@@ -291,16 +293,10 @@ public partial class MainWindow : Window, INotifyPropertyChanged
 
     public async void ShowPanel(IntPtr requestedForeground = default)
     {
+        // 快捷键唤出时前台就是要粘贴的程序；从托盘图标/开始菜单唤出时前台是任务栏等外壳窗口，
+        // 这时沿用前台事件记录的上一个真实程序，避免把内容“粘贴”到任务栏上
         var foreground = requestedForeground != IntPtr.Zero ? requestedForeground : NativeMethods.GetForegroundWindow();
-        var hasRecentTrackedTarget = _previousForeground != IntPtr.Zero
-                                     && DateTimeOffset.UtcNow - _previousForegroundCapturedAt < TimeSpan.FromSeconds(1);
-        if (foreground != IntPtr.Zero
-            && foreground != _windowHandle
-            && (requestedForeground != IntPtr.Zero || !hasRecentTrackedTarget))
-        {
-            _previousForeground = foreground;
-            _previousForegroundCapturedAt = DateTimeOffset.UtcNow;
-        }
+        if (IsPasteTarget(foreground)) _previousForeground = foreground;
         _lastShownAt = DateTimeOffset.UtcNow;
         _idleTrimTimer?.Stop();
         CheckAutoTheme();
@@ -572,9 +568,26 @@ public partial class MainWindow : Window, INotifyPropertyChanged
 
     private void OnForegroundChanged(IntPtr hook, uint eventType, IntPtr hwnd, int idObject, int idChild, uint threadId, uint time)
     {
-        if (IsVisible || hwnd == IntPtr.Zero || hwnd == _windowHandle) return;
+        if (IsVisible || !IsPasteTarget(hwnd)) return;
         _previousForeground = hwnd;
-        _previousForegroundCapturedAt = DateTimeOffset.UtcNow;
+    }
+
+    // 任务栏、托盘溢出区、开始菜单/搜索、Alt+Tab 切换器：只是途经的外壳窗口，不能作为粘贴目标
+    private static readonly HashSet<string> ShellWindowClasses = new(StringComparer.Ordinal)
+    {
+        "Shell_TrayWnd", "Shell_SecondaryTrayWnd", "NotifyIconOverflowWindow", "TopLevelWindowForOverflowXamlIsland",
+        "Windows.UI.Core.CoreWindow", "XamlExplorerHostIslandWindow", "MultitaskingViewFrame", "ForegroundStaging"
+    };
+
+    private bool IsPasteTarget(IntPtr window)
+    {
+        if (window == IntPtr.Zero || !NativeMethods.IsWindow(window) || !NativeMethods.IsWindowVisible(window)) return false;
+        var root = NativeMethods.GetAncestor(window, NativeMethods.GaRoot);
+        if (root != IntPtr.Zero) window = root;
+        if (window == _windowHandle) return false;
+        NativeMethods.GetWindowThreadProcessId(window, out var processId);
+        if (processId == Environment.ProcessId) return false;
+        return !ShellWindowClasses.Contains(NativeMethods.GetWindowClassName(window));
     }
 
     private static string ProcessNameOf(IntPtr window)

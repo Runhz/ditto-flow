@@ -281,6 +281,13 @@ public static class SelfTestRunner
                                 && !AppSettings.MatchesExcludedApps(AppSettings.DefaultTerminalApps, "notepad", "notepad")
                                 && new AppSettings().ResolvePasteRule(string.Empty) == PasteRule.None;
 
+        // 原生剪贴板条目：DROPFILES 头 + UTF-16 路径双 \0 结尾；文本以 \0 结尾
+        var drop = ClipboardWriter.FileDropEntry([@"C:\a.txt", @"D:\目录"]).Data;
+        var unicode = ClipboardWriter.UnicodeTextEntry("中文A").Data;
+        checks["native_clipboard_entries"] = BitConverter.ToInt32(drop, 0) == 20 && BitConverter.ToInt32(drop, 16) == 1
+                                             && Encoding.Unicode.GetString(drop, 20, drop.Length - 20) == "C:\\a.txt\0D:\\目录\0\0"
+                                             && unicode.Length == 8 && unicode[^1] == 0 && unicode[^2] == 0;
+
         // 多文件记录：取真实路径列表，而不是换行拼接的正文
         string[] files = [@"C:\Windows\win.ini", @"C:\Windows\system.ini"];
         var fileFormats = new List<ClipboardFormatData> { new(System.Windows.DataFormats.FileDrop, JsonSerializer.SerializeToUtf8Bytes(files)) };
@@ -321,6 +328,8 @@ public static class SelfTestRunner
               && (await repository.GetPendingOcrIdsAsync(10)).Count == 0
             : "skipped: no OCR language pack";
     }
+
+    internal static byte[] RenderPng(int width, int height) => RenderTextPng("probe", width, height);
 
     private static byte[] RenderTextPng(string text, int width, int height)
     {

@@ -1,12 +1,8 @@
-using System.Collections.Specialized;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
-using System.Windows;
 using DataFormats = System.Windows.DataFormats;
-using DataObject = System.Windows.DataObject;
-using TextDataFormat = System.Windows.TextDataFormat;
 
 namespace DittoFlow.Services;
 
@@ -19,68 +15,99 @@ public sealed class ClipboardWriter
     /// <summary>剪贴板所有者窗口。OpenClipboard(NULL) 后 EmptyClipboard 会把所有者置空，官方文档说明此时 SetClipboardData 可能失败。</summary>
     public IntPtr OwnerWindow { get; set; }
 
+    /// <summary>粘贴没能完成（剪贴板被占用、目标窗口切不回去）。参数是给用户看的提示。</summary>
+    public event Action<string>? PasteFailed;
+
+    /// <summary>一个剪贴板格式及其完整字节（Win32 立即渲染，不走 OLE 延迟渲染）。</summary>
+    internal readonly record struct NativeEntry(uint Format, byte[] Data);
+
     public ClipboardWriter(ClipRepository repository, ClipboardMonitor monitor)
     {
         _repository = repository;
         _monitor = monitor;
     }
 
-    public async Task<DataObject?> BuildDataObjectAsync(long clipId)
+    // ---------- 构建剪贴板数据 ----------
+    // 全部用 Win32 立即渲染写入：数据在 CloseClipboard 前就已交给系统。
+    // 以前用 WPF Clipboard.SetDataObject（OLE 延迟渲染），其他剪贴板监听程序收到更新后来取数据时
+    // 要回调本进程渲染，而 UI 线程正卡在 OleFlushClipboard 的重试里，双方互等，表现为粘贴卡住约 9 秒后失败。
+
+    internal static NativeEntry TextEntry(uint format, string text, Encoding encoding)
+    {
+        var terminator = encoding == Encoding.Unicode ? 2 : 1;
+        var bytes = new byte[encoding.GetByteCount(text) + terminator];
+        encoding.GetBytes(text, 0, text.Length, bytes, 0);
+        return new NativeEntry(format, bytes);
+    }
+
+    internal static NativeEntry UnicodeTextEntry(string text) => TextEntry(NativeMethods.CfUnicodeText, text, Encoding.Unicode);
+
+    private static NativeEntry MarkerEntry() => new(NativeMethods.RegisterClipboardFormat(InternalClipboardMarker), [1]);
+
+    /// <summary>CF_HDROP：DROPFILES 头（20 字节，fWide=1）+ 以 \0 分隔、\0\0 结尾的 UTF-16 路径。</summary>
+    internal static NativeEntry FileDropEntry(IReadOnlyList<string> paths)
+    {
+        var list = string.Concat(paths.Select(path => path + '\0')) + '\0';
+        var bytes = new byte[20 + list.Length * 2];
+        BitConverter.GetBytes(20).CopyTo(bytes, 0);   // pFiles：路径列表偏移
+        BitConverter.GetBytes(1).CopyTo(bytes, 16);   // fWide
+        Encoding.Unicode.GetBytes(list, 0, list.Length, bytes, 20);
+        return new NativeEntry(NativeMethods.CfHdrop, bytes);
+    }
+
+    /// <summary>告诉资源管理器这是“复制”而不是“剪切”（DROPEFFECT_COPY）。</summary>
+    private static NativeEntry DropEffectCopyEntry() =>
+        new(NativeMethods.RegisterClipboardFormat("Preferred DropEffect"), BitConverter.GetBytes(1));
+
+    private static IEnumerable<NativeEntry> FileEntries(IReadOnlyList<string> paths)
+    {
+        yield return FileDropEntry(paths);
+        yield return DropEffectCopyEntry();
+    }
+
+    /// <summary>把一条记录存下的全部格式还原成剪贴板条目（文本、HTML、RTF、文件、图片可同时存在）。</summary>
+    internal async Task<List<NativeEntry>> BuildEntriesAsync(long clipId)
     {
         var formats = await _repository.GetFormatsAsync(clipId);
-        if (formats.Count == 0) return null;
-        var dataObject = new DataObject();
-        dataObject.SetData(InternalClipboardMarker, "1");
-
+        var entries = new List<NativeEntry>();
+        byte[]? png = null, dib = null, encodedImage = null;
         foreach (var format in formats)
         {
-            if (format.Format == DataFormats.UnicodeText
-                || format.Format == DataFormats.Text
-                || format.Format == DataFormats.Html
-                || format.Format == DataFormats.Rtf)
+            if (format.Format == DataFormats.UnicodeText || format.Format == DataFormats.Text)
             {
-                dataObject.SetData(format.Format, Encoding.UTF8.GetString(format.Data));
+                // 只写 CF_UNICODETEXT，CF_TEXT / CF_OEMTEXT 由系统自动合成
+                if (!entries.Any(entry => entry.Format == NativeMethods.CfUnicodeText))
+                    entries.Add(UnicodeTextEntry(Encoding.UTF8.GetString(format.Data)));
+            }
+            else if (format.Format == DataFormats.Html || format.Format == DataFormats.Rtf)
+            {
+                // 采集时按 UTF-8 解码保存，原样写回 UTF-8 字节即可还原（CF_HTML 头里的偏移也按 UTF-8 计算）
+                entries.Add(TextEntry(NativeMethods.RegisterClipboardFormat(format.Format), Encoding.UTF8.GetString(format.Data), Encoding.UTF8));
             }
             else if (format.Format == DataFormats.FileDrop)
             {
-                var files = JsonSerializer.Deserialize<string[]>(format.Data) ?? [];
-                var collection = new StringCollection();
-                collection.AddRange(files.Where(File.Exists).ToArray());
-                if (collection.Count > 0) dataObject.SetFileDropList(collection);
+                var files = (JsonSerializer.Deserialize<string[]>(format.Data) ?? [])
+                    .Where(path => File.Exists(path) || Directory.Exists(path)).ToArray();
+                if (files.Length > 0) entries.AddRange(FileEntries(files));
             }
-            else if (format.Format is "PNG" or "CF_DIB" || format.Format == DataFormats.Bitmap)
-            {
-                // 解码与转码在线程池完成（位图已冻结，可跨线程），DataObject 仍在调用线程组装
-                var isDib = format.Format == "CF_DIB";
-                var (bitmap, dibBytes, encodedPng) = await Task.Run(() =>
-                {
-                    var decoded = ImageCodec.DecodeBitmap(format.Data, isDib);
-                    if (decoded is null) return ((System.Windows.Media.Imaging.BitmapSource?)null, Array.Empty<byte>(), (byte[]?)null);
-                    return (decoded, ImageCodec.CreateDibBytes(decoded), format.Format == "PNG" ? null : ImageCodec.EncodePng(decoded));
-                });
-                if (bitmap is not null)
-                {
-                    dataObject.SetImage(bitmap);
-                    if (dibBytes.Length > 0)
-                    {
-                        dataObject.SetData(DataFormats.Dib, new MemoryStream(dibBytes));
-                        dataObject.SetData("DeviceIndependentBitmap", new MemoryStream(dibBytes));
-                    }
-                }
-                var pngBytes = format.Format == "PNG" ? format.Data : encodedPng;
-                if (pngBytes is not null)
-                {
-                    dataObject.SetData("PNG", new MemoryStream(pngBytes));
-                }
-            }
+            else if (format.Format == "PNG") png = format.Data;
+            else if (format.Format is "CF_DIB" or "DeviceIndependentBitmap") dib = format.Data;
+            else if (format.Format == DataFormats.Bitmap) encodedImage = format.Data;
         }
-        return dataObject;
+
+        if (png is not null || dib is not null || encodedImage is not null)
+        {
+            // PNG ↔ DIB 转换对大截图很重，放到线程池
+            var (dibBytes, pngBytes) = await Task.Run(() => PrepareNativeImage(png, dib, encodedImage));
+            if (dibBytes.Length > 0) entries.Add(new NativeEntry(NativeMethods.CfDib, dibBytes));
+            if (pngBytes.Length > 0) entries.Add(new NativeEntry(NativeMethods.RegisterClipboardFormat("PNG"), pngBytes));
+        }
+        return entries;
     }
 
-    public async Task<DataObject?> BuildFileDataObjectAsync(long clipId)
+    public async Task<bool> CopyAsFileAsync(long clipId)
     {
-        var dataObject = await BuildDataObjectAsync(clipId);
-        if (dataObject is null) return null;
+        var entries = await BuildEntriesAsync(clipId);
         var imgData = await _repository.GetImageDataAsync(clipId);
         if (imgData is not null)
         {
@@ -91,77 +118,54 @@ public sealed class ClipboardWriter
                 Directory.CreateDirectory(cacheDir);
                 var tempFile = Path.Combine(cacheDir, $"clip_{clipId}.png");
                 await File.WriteAllBytesAsync(tempFile, pngBytes);
-                var fileDropList = new StringCollection { tempFile };
-                dataObject.SetFileDropList(fileDropList);
+                var dropEffect = NativeMethods.RegisterClipboardFormat("Preferred DropEffect");
+                entries.RemoveAll(entry => entry.Format == NativeMethods.CfHdrop || entry.Format == dropEffect);
+                entries.AddRange(FileEntries([tempFile]));
             }
         }
-        return dataObject;
-    }
-
-    public async Task<bool> CopyAsFileAsync(long clipId)
-    {
-        var dataObject = await BuildFileDataObjectAsync(clipId);
-        if (dataObject is null) return false;
-        return await SetClipboardAsync(() => System.Windows.Clipboard.SetDataObject(dataObject, true));
+        return entries.Count > 0 && await WriteNativeAsync(entries);
     }
 
     public async Task<bool> WriteClipToClipboardAsync(long clipId)
     {
-        var formats = await _repository.GetFormatsAsync(clipId);
-        if (formats.Count == 0) return false;
-
-        var pngEntry = formats.FirstOrDefault(f => f.Format == "PNG");
-        var dibEntry = formats.FirstOrDefault(f => f.Format is "CF_DIB" or "DeviceIndependentBitmap");
-
-        // Excel/Word 等复制内容会同时附带位图，这类混合内容必须走完整 DataObject，
-        // 否则只写图片会丢掉文本/HTML/RTF/文件，粘到记事本里什么都没有
-        var hasNonImageFormats = formats.Any(f => f.Format == DataFormats.UnicodeText
-                                                  || f.Format == DataFormats.Text
-                                                  || f.Format == DataFormats.Html
-                                                  || f.Format == DataFormats.Rtf
-                                                  || f.Format == DataFormats.FileDrop);
-        if (!hasNonImageFormats && (pngEntry is not null || dibEntry is not null))
-        {
-            // PNG ↔ DIB 转换对大截图很重，放到线程池；只有打开/写入剪贴板留在 UI 线程
-            var (dibBytes, pngBytes) = await Task.Run(() => PrepareNativeImage(pngEntry?.Data, dibEntry?.Data));
-            if (pngBytes.Length > 0 || dibBytes.Length > 0)
-            {
-                return await SetNativeImageClipboardAsync(dibBytes, pngBytes);
-            }
-        }
-
-        var dataObject = await BuildDataObjectAsync(clipId);
-        if (dataObject is null) return false;
-        return await SetClipboardAsync(() => System.Windows.Clipboard.SetDataObject(dataObject, true));
+        var entries = await BuildEntriesAsync(clipId);
+        return entries.Count > 0 && await WriteNativeAsync(entries);
     }
 
-    private static (byte[] Dib, byte[] Png) PrepareNativeImage(byte[]? png, byte[]? dib)
+    private static (byte[] Dib, byte[] Png) PrepareNativeImage(byte[]? png, byte[]? dib, byte[]? encoded)
     {
         if (png is not null && dib is not null) return (dib, png);
-        if (png is not null)
-        {
-            var bitmap = ImageCodec.DecodeBitmap(png, false);
-            return (bitmap is not null ? ImageCodec.CreateDibBytes(bitmap) : [], png);
-        }
-        return (dib!, ImageCodec.CreatePngFromDib(dib!));
+        if (dib is not null) return (dib, ImageCodec.CreatePngFromDib(dib));
+        var bitmap = ImageCodec.DecodeBitmap(png ?? encoded!, false);
+        if (bitmap is null) return ([], png ?? []);
+        return (ImageCodec.CreateDibBytes(bitmap), png ?? ImageCodec.EncodePng(bitmap));
     }
 
-    private async Task<bool> SetNativeImageClipboardAsync(byte[] dibBytes, byte[] pngBytes)
+    /// <summary>
+    /// 一次性写入全部格式。剪贴板被别的程序占用时短暂重试（共约 1.6 秒），仍失败就记录占用者并返回 false，
+    /// 不会像 OLE 那样把 UI 线程卡住好几秒。必须在 UI 线程调用（剪贴板所有者是主窗口）。
+    /// </summary>
+    internal async Task<bool> WriteNativeAsync(IEnumerable<NativeEntry> source)
     {
-        for (var attempt = 0; attempt < 8; attempt++)
+        var entries = source.Where(entry => entry.Format != 0 && entry.Data.Length > 0).ToList();
+        if (entries.Count == 0) return false;
+        entries.Add(MarkerEntry());
+        var markerFormat = entries[^1].Format;
+
+        for (var attempt = 0; attempt < 10; attempt++)
         {
             if (NativeMethods.OpenClipboard(OwnerWindow))
             {
                 try
                 {
                     NativeMethods.EmptyClipboard();
-                    var imageWritten = SetGlobalData(NativeMethods.CfDib, dibBytes);
-                    var pngFormat = NativeMethods.RegisterClipboardFormat("PNG");
-                    if (pngFormat != 0 && SetGlobalData(pngFormat, pngBytes)) imageWritten = true;
-                    var markerFormat = NativeMethods.RegisterClipboardFormat(InternalClipboardMarker);
-                    if (markerFormat != 0) SetGlobalData(markerFormat, [1]);
-
-                    if (!imageWritten) return false;
+                    var written = false;
+                    foreach (var entry in entries)
+                    {
+                        if (SetGlobalData(entry.Format, entry.Data) && entry.Format != markerFormat) written = true;
+                    }
+                    if (!written) return false;
+                    // 关闭前记下序号：随后到来的 WM_CLIPBOARDUPDATE 会被识别为自己写的，不再重复入库
                     _monitor.IgnoreCurrentClipboardUpdate();
                     return true;
                 }
@@ -170,8 +174,9 @@ public sealed class ClipboardWriter
                     NativeMethods.CloseClipboard();
                 }
             }
-            await Task.Delay(40 * (attempt + 1));
+            await Task.Delay(Math.Min(30 * (attempt + 1), 250));
         }
+        App.LogDebug($"Clipboard write failed: clipboard held by {NativeMethods.DescribeWindow(NativeMethods.GetOpenClipboardWindow())}");
         return false;
     }
 
@@ -250,9 +255,8 @@ public sealed class ClipboardWriter
 
     public async Task PasteClipAsync(long clipId, IntPtr targetWindow)
     {
-        if (!await WriteClipToClipboardAsync(clipId)) return;
-        if (!await ActivateTargetAsync(targetWindow)) return;
-        SendControlV();
+        if (!await WriteClipToClipboardAsync(clipId)) { PasteFailed?.Invoke("剪贴板正被其他程序占用，请稍后再试"); return; }
+        await ActivateAndPasteAsync(targetWindow, 120);
     }
 
     public async Task<bool> CopyClipAsync(long clipId)
@@ -263,48 +267,52 @@ public sealed class ClipboardWriter
     public async Task PasteTextAsync(string text, IntPtr targetWindow)
     {
         if (string.IsNullOrEmpty(text)) return;
-        var dataObject = new DataObject();
-        dataObject.SetData(InternalClipboardMarker, "1");
-        dataObject.SetText(text, TextDataFormat.UnicodeText);
-        if (!await SetClipboardAsync(() => System.Windows.Clipboard.SetDataObject(dataObject, true))) return;
-        if (!await ActivateTargetAsync(targetWindow, 220)) return;
-        SendControlV();
+        if (!await WriteNativeAsync([UnicodeTextEntry(text)])) { PasteFailed?.Invoke("剪贴板正被其他程序占用，请稍后再试"); return; }
+        await ActivateAndPasteAsync(targetWindow, 220);
     }
 
     public async Task<bool> CopyTextAsync(string text)
     {
         if (string.IsNullOrEmpty(text)) return false;
-        var dataObject = new DataObject();
-        dataObject.SetData(InternalClipboardMarker, "1");
-        dataObject.SetText(text, TextDataFormat.UnicodeText);
-        return await SetClipboardAsync(() => System.Windows.Clipboard.SetDataObject(dataObject, true));
+        return await WriteNativeAsync([UnicodeTextEntry(text)]);
     }
 
     public async Task PasteFilesAsync(IEnumerable<string> filePaths, IntPtr targetWindow)
     {
-        var sc = new System.Collections.Specialized.StringCollection();
-        foreach (var f in filePaths)
+        var paths = filePaths.Where(path => File.Exists(path) || Directory.Exists(path)).ToList();
+        if (paths.Count == 0) return;
+        var entries = FileEntries(paths).Append(UnicodeTextEntry(string.Join(Environment.NewLine, paths)));
+        if (!await WriteNativeAsync(entries)) { PasteFailed?.Invoke("剪贴板正被其他程序占用，请稍后再试"); return; }
+        await ActivateAndPasteAsync(targetWindow, 220);
+    }
+
+    private async Task ActivateAndPasteAsync(IntPtr targetWindow, int firstDelayMilliseconds)
+    {
+        if (await ActivateTargetAsync(targetWindow, firstDelayMilliseconds))
         {
-            if (File.Exists(f) || Directory.Exists(f)) sc.Add(f);
+            SendControlV();
+            return;
         }
-        if (sc.Count == 0) return;
-        var dataObject = new DataObject();
-        dataObject.SetData(InternalClipboardMarker, "1");
-        dataObject.SetFileDropList(sc);
-        dataObject.SetText(string.Join(Environment.NewLine, sc.Cast<string>()), TextDataFormat.UnicodeText);
-        if (!await SetClipboardAsync(() => System.Windows.Clipboard.SetDataObject(dataObject, true))) return;
-        if (!await ActivateTargetAsync(targetWindow, 220)) return;
-        SendControlV();
+        App.LogDebug($"Paste target not activated: target={NativeMethods.DescribeWindow(targetWindow)}, foreground={NativeMethods.DescribeWindow(NativeMethods.GetForegroundWindow())}");
+        PasteFailed?.Invoke("没能切回目标窗口，内容已复制，可按 Ctrl+V 粘贴");
     }
 
     private static async Task<bool> ActivateTargetAsync(IntPtr targetWindow, int firstDelayMilliseconds = 120)
     {
-        if (targetWindow == IntPtr.Zero) return false;
+        if (targetWindow == IntPtr.Zero || !NativeMethods.IsWindow(targetWindow)) return false;
+        NativeMethods.GetWindowThreadProcessId(targetWindow, out var targetProcess);
         for (var attempt = 0; attempt < 8; attempt++)
         {
             RestoreTarget(targetWindow);
             await Task.Delay(attempt == 0 ? firstDelayMilliseconds : 60);
-            if (NativeMethods.GetForegroundWindow() == targetWindow) return true;
+            var foreground = NativeMethods.GetForegroundWindow();
+            if (foreground == targetWindow) return true;
+            // 目标程序把焦点交给了自己的另一个顶层窗口（对话框、UWP 外框等）也算切回成功
+            if (foreground != IntPtr.Zero)
+            {
+                NativeMethods.GetWindowThreadProcessId(foreground, out var foregroundProcess);
+                if (foregroundProcess != 0 && foregroundProcess == targetProcess) return true;
+            }
         }
         return false;
     }
@@ -348,29 +356,6 @@ public sealed class ClipboardWriter
             return 1;
         }
         return sent;
-    }
-
-    private async Task<bool> SetClipboardAsync(Action write)
-    {
-        for (var attempt = 0; attempt < 8; attempt++)
-        {
-            try
-            {
-                write();
-                _monitor.IgnoreCurrentClipboardUpdate();
-                return true;
-            }
-            catch (COMException) when (attempt < 7)
-            {
-                await Task.Delay(40 * (attempt + 1));
-            }
-            catch (COMException exception)
-            {
-                // 剪贴板被其他程序长期占用：返回失败交给调用方提示，而不是把异常抛到 async void 里导致进程崩溃
-                App.LogDebug($"SetClipboard failed: {exception.Message}");
-            }
-        }
-        return false;
     }
 
     private static NativeMethods.Input Keyboard(ushort virtualKey, bool keyUp) => new()

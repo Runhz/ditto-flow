@@ -176,6 +176,43 @@ internal static class NativeMethods
     }
 
     internal const uint CfDib = 8;
+    internal const uint CfUnicodeText = 13;
+    internal const uint CfHdrop = 15;
+    internal const uint GaRoot = 2;
+
+    [DllImport("user32.dll")]
+    internal static extern IntPtr GetOpenClipboardWindow();
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool IsWindow(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool IsWindowVisible(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    internal static extern IntPtr GetAncestor(IntPtr hWnd, uint gaFlags);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern int GetClassName(IntPtr hWnd, System.Text.StringBuilder className, int maxCount);
+
+    internal static string GetWindowClassName(IntPtr hWnd)
+    {
+        var buffer = new System.Text.StringBuilder(256);
+        return GetClassName(hWnd, buffer, buffer.Capacity) > 0 ? buffer.ToString() : string.Empty;
+    }
+
+    /// <summary>诊断日志用：窗口类名 + 进程名。</summary>
+    internal static string DescribeWindow(IntPtr hWnd)
+    {
+        if (hWnd == IntPtr.Zero) return "none";
+        GetWindowThreadProcessId(hWnd, out var processId);
+        string process;
+        try { using var p = System.Diagnostics.Process.GetProcessById((int)processId); process = p.ProcessName; }
+        catch { process = "?"; }
+        return $"0x{hWnd.ToInt64():X} {GetWindowClassName(hWnd)} {process}({processId})";
+    }
     internal const uint GmemMoveable = 0x0002;
 
     [DllImport("user32.dll", SetLastError = true)]

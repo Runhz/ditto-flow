@@ -53,6 +53,23 @@ public partial class App : System.Windows.Application
             return;
         }
 
+        var clipboardProbeIndex = Array.IndexOf(e.Args, "--clipboard-probe");
+        if (clipboardProbeIndex >= 0)
+        {
+            var outputPath = clipboardProbeIndex + 1 < e.Args.Length
+                ? e.Args[clipboardProbeIndex + 1]
+                : Path.Combine(Path.GetTempPath(), "ditto-flow-clipboard-probe.json");
+            // 剪贴板读写需要 STA：在 UI 线程上跑完再退出
+            _ = Dispatcher.BeginInvoke(async () =>
+            {
+                var exitCode = 1;
+                try { exitCode = await ClipboardProbe.RunAsync(outputPath); }
+                catch (Exception exception) { LogDebug($"Clipboard probe failed: {exception}"); }
+                Shutdown(exitCode);
+            });
+            return;
+        }
+
         var renderPreviewIndex = Array.IndexOf(e.Args, "--render-preview");
         if (renderPreviewIndex >= 0 && renderPreviewIndex + 1 < e.Args.Length)
         {
