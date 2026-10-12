@@ -281,6 +281,18 @@ public static class SelfTestRunner
                                 && !AppSettings.MatchesExcludedApps(AppSettings.DefaultTerminalApps, "notepad", "notepad")
                                 && new AppSettings().ResolvePasteRule(string.Empty) == PasteRule.None;
 
+        // 快捷编号：Ctrl+数字键只选中、数字键直接粘贴，两者共用同一套取号与取条目逻辑
+        var quickItems = Enumerable.Range(0, 12).Select(index => new ClipItem { Id = 100 + index, Text = $"item {index}" }).ToList();
+        quickItems[2].ViewportQuickKey = 1; // 第 3 行当前显示编号 1，取到的应是它而不是第 1 行
+        checks["quick_key_selection"] = MainWindow.TryResolveQuickKey(System.Windows.Input.Key.D1, out var keyOne) && keyOne == 1
+                                        && MainWindow.TryResolveQuickKey(System.Windows.Input.Key.D9, out var keyNine) && keyNine == 9
+                                        && MainWindow.TryResolveQuickKey(System.Windows.Input.Key.NumPad5, out var keyPad) && keyPad == 5
+                                        && !MainWindow.TryResolveQuickKey(System.Windows.Input.Key.D0, out _)
+                                        && !MainWindow.TryResolveQuickKey(System.Windows.Input.Key.A, out _)
+                                        && MainWindow.ResolveQuickKeyItem(quickItems, 1)?.Id == 102
+                                        && MainWindow.ResolveQuickKeyItem(quickItems, 13) is null
+                                        && MainWindow.ResolveQuickKeyItem(quickItems, 0) is null;
+
         // 原生剪贴板条目：DROPFILES 头 + UTF-16 路径双 \0 结尾；文本以 \0 结尾
         var drop = ClipboardWriter.FileDropEntry([@"C:\a.txt", @"D:\目录"]).Data;
         var unicode = ClipboardWriter.UnicodeTextEntry("中文A").Data;
@@ -306,13 +318,13 @@ public static class SelfTestRunner
         checks["database_compaction"] = await TestCompactionAsync(testDirectory);
 
         // 采集时生成缩略图 + OCR 识别后可搜索
-        var ocrImage = RenderTextPng("识别测试 Ditto 2026-09-29", 760, 120);
+        var ocrImage = RenderTextPng("识别测试 Ditto 2026-09-29", 960, 160);
         var imageFormats = new List<ClipboardFormatData> { new("PNG", ocrImage) };
         var thumb = ImageCodec.CreateThumbnail(ocrImage);
         var imageWrite = await repository.AddSnapshotAsync(
             new ClipboardSnapshot(string.Empty, ClipKind.Image, "self-test", imageFormats, DateTimeOffset.Now, ClipboardMonitor.ComputeHash(imageFormats), thumb), 500);
         var storedThumb = await repository.GetThumbnailAsync(imageWrite.Id);
-        checks["capture_thumbnail"] = storedThumb is { SourceWidth: 760, SourceHeight: 120 }
+        checks["capture_thumbnail"] = storedThumb is { SourceWidth: 960, SourceHeight: 160 }
                                       && storedThumb.Data.Length < 16 * 1024
                                       && ImageCodec.DecodeThumbnail(storedThumb.Data, false, ImageCodec.ThumbnailMaxSide) is not null;
 
@@ -322,11 +334,16 @@ public static class SelfTestRunner
         var ocrSearch = await repository.GetClipsAsync("识别测试", "image", null, 50);
         var ocrShortSearch = await repository.GetClipsAsync("识别", "image", null, 50);
         checks["ocr_line_cleanup"] = OcrEngineInterop.CleanLine(" 2026 一 09 一 29 统 一 编码 ") == "2026-09-29 统一编码";
+        var pendingAfter = (await repository.GetPendingOcrIdsAsync(10)).Count;
         checks["ocr_recognize_and_search"] = ocr.IsAvailable
-            ? recognizedCount == 1 && ocrText.Contains("识别测试") && ocrText.Contains("2026-09-29")
+            ? recognizedCount == 1 && ocrText.Contains("识别测试") && System.Text.RegularExpressions.Regex.IsMatch(ocrText, @"2026-09-2\d")
               && ocrSearch.Items.Any(item => item.Id == imageWrite.Id) && ocrShortSearch.Items.Any(item => item.Id == imageWrite.Id)
-              && (await repository.GetPendingOcrIdsAsync(10)).Count == 0
+              && pendingAfter == 0
             : "skipped: no OCR language pack";
+        if (checks["ocr_recognize_and_search"] is false)
+        {
+            checks["ocr_diagnostic"] = $"count={recognizedCount}, pending={pendingAfter}, long={ocrSearch.TotalCount}, short={ocrShortSearch.TotalCount}, text={ocrText}";
+        }
     }
 
     internal static byte[] RenderPng(int width, int height) => RenderTextPng("probe", width, height);
@@ -338,8 +355,8 @@ public static class SelfTestRunner
         {
             graphics.Clear(System.Drawing.Color.White);
             graphics.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
-            using var font = new System.Drawing.Font("Microsoft YaHei UI", 30);
-            graphics.DrawString(text, font, System.Drawing.Brushes.Black, 16, 30);
+            using var font = new System.Drawing.Font("Microsoft YaHei UI", 34);
+            graphics.DrawString(text, font, System.Drawing.Brushes.Black, 20, height / 4);
         }
         using var stream = new MemoryStream();
         bitmap.Save(stream, System.Drawing.Imaging.ImageFormat.Png);

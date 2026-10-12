@@ -2378,6 +2378,18 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             ShowToast("✨ 列表已刷新", "\uE72C");
             return;
         }
+        // Ctrl + 数字键：只选中对应条目（不粘贴、不关面板），看清内容后再决定；数字键单独按仍是直接粘贴
+        if (Keyboard.Modifiers == ModifierKeys.Control && string.IsNullOrEmpty(SearchBox.Text) && TryResolveQuickKey(e.Key, out var selectKey))
+        {
+            e.Handled = true;
+            await EnsureCurrentResultsAsync();
+            if (ResolveQuickKeyItem(Items, selectKey) is { } selectTarget)
+            {
+                SelectedItem = selectTarget;
+                ClipList.ScrollIntoView(selectTarget);
+            }
+            return;
+        }
         if (Keyboard.Modifiers != ModifierKeys.None) return;
         if (e.Key == Key.Delete && string.IsNullOrEmpty(SearchBox.Text)) { e.Handled = true; await DeleteSelectedAsync(); return; }
         if (e.Key == Key.Space && string.IsNullOrEmpty(SearchBox.Text) && SelectedItem is not null)
@@ -2407,23 +2419,37 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             if (ClipList.SelectedItem is not null) ClipList.ScrollIntoView(ClipList.SelectedItem);
             return;
         }
-        var keyNum = e.Key switch { >= Key.D1 and <= Key.D9 => e.Key - Key.D1 + 1, >= Key.NumPad1 and <= Key.NumPad9 => e.Key - Key.NumPad1 + 1, _ => -1 };
-        if (keyNum >= 1 && keyNum <= 9 && string.IsNullOrEmpty(SearchBox.Text))
+        if (string.IsNullOrEmpty(SearchBox.Text) && TryResolveQuickKey(e.Key, out var keyNum))
         {
             e.Handled = true;
             await EnsureCurrentResultsAsync();
-            var targetItem = Items.FirstOrDefault(it => it.ViewportQuickKey == keyNum);
-            if (targetItem is not null)
+            if (ResolveQuickKeyItem(Items, keyNum) is { } targetItem)
             {
                 SelectedItem = targetItem;
                 await PasteSelectedAsync();
             }
-            else
-            {
-                var fallbackIndex = keyNum - 1;
-                if (fallbackIndex < Items.Count) { SelectedItem = Items[fallbackIndex]; await PasteSelectedAsync(); }
-            }
         }
+    }
+
+    /// <summary>数字键 1~9（主键盘或小键盘）映射成快捷编号；其他按键返回 false。</summary>
+    internal static bool TryResolveQuickKey(System.Windows.Input.Key key, out int keyNumber)
+    {
+        keyNumber = key switch
+        {
+            >= Key.D1 and <= Key.D9 => key - Key.D1 + 1,
+            >= Key.NumPad1 and <= Key.NumPad9 => key - Key.NumPad1 + 1,
+            _ => 0
+        };
+        return keyNumber is >= 1 and <= 9;
+    }
+
+    /// <summary>按当前可见区块的编号取条目；编号对不上时退回列表位置，取不到返回 null。</summary>
+    internal static ClipItem? ResolveQuickKeyItem(IReadOnlyList<ClipItem> items, int keyNumber)
+    {
+        var byBadge = items.FirstOrDefault(item => item.ViewportQuickKey == keyNumber);
+        if (byBadge is not null) return byBadge;
+        var fallbackIndex = keyNumber - 1;
+        return fallbackIndex >= 0 && fallbackIndex < items.Count ? items[fallbackIndex] : null;
     }
 
     private async Task RunCommandAsync(CommandItem command)
