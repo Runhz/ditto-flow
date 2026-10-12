@@ -456,8 +456,8 @@
 
                 <!-- 中间快捷键胶囊组 -->
                 <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center">
-                    <Button Style="{StaticResource ActiveShortcutPillButton}" Content="Ctrl+1~9 选择"
-                            ToolTip="按住 Ctrl 再按数字键 1~9：选中并滚动到对应编号的项目，回车粘贴" Click="QuickKeyPill_Click"/>
+                    <Button Style="{StaticResource ActiveShortcutPillButton}" Content="Ctrl+1~9 粘贴"
+                            ToolTip="按住 Ctrl 再按数字键 1~9：直接粘贴对应编号的项目（单独按数字键不做任何动作）" Click="QuickKeyPill_Click"/>
                     <Button Style="{StaticResource ShortcutPillButton}" Content="Space 预览"
                             ToolTip="快速预览大图与智能分词 (Space)" Click="PreviewPill_Click"/>
                     <Button Style="{StaticResource ShortcutPillButton}" Content="⌘ V 粘贴"

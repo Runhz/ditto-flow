@@ -1147,7 +1147,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
 
     private void QuickKeyPill_Click(object sender, RoutedEventArgs e)
     {
-        ShowToast("💡 按住 Ctrl 再按数字键 1~9，选中对应编号的项目，回车粘贴", "\uE765");
+        ShowToast("💡 按住 Ctrl 再按数字键 1~9，直接粘贴对应编号的项目", "\uE765");
     }
 
     private async void PreviewPill_Click(object sender, RoutedEventArgs e)
@@ -2378,15 +2378,15 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             ShowToast("✨ 列表已刷新", "\uE72C");
             return;
         }
-        // Ctrl + 数字键：只选中对应条目（不粘贴、不关面板），看清内容后回车粘贴
-        if (Keyboard.Modifiers == ModifierKeys.Control && string.IsNullOrEmpty(SearchBox.Text) && TryResolveQuickKey(e.Key, out var selectKey))
+        // Ctrl + 数字键：直接粘贴对应编号的项目（单独的 1~9 不再粘贴，见下方说明）
+        if (Keyboard.Modifiers == ModifierKeys.Control && string.IsNullOrEmpty(SearchBox.Text) && TryResolveQuickKey(e.Key, out var quickKey))
         {
             e.Handled = true;
             await EnsureCurrentResultsAsync();
-            if (ResolveQuickKeyItem(Items, selectKey) is { } selectTarget)
+            if (ResolveQuickKeyItem(Items, quickKey) is { } quickTarget)
             {
-                SelectedItem = selectTarget;
-                ClipList.ScrollIntoView(selectTarget);
+                SelectedItem = quickTarget;
+                await PasteSelectedAsync();
             }
             return;
         }
@@ -2419,7 +2419,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             if (ClipList.SelectedItem is not null) ClipList.ScrollIntoView(ClipList.SelectedItem);
             return;
         }
-        // 单独的 1~9 不再直接粘贴：拦下来不做处理，免得列表自己按首字母跳动；选条目请用 Ctrl+数字键
+        // 单独的 1~9 不做任何动作：拦下来免得列表自己按首字母跳动；快捷粘贴请用 Ctrl+数字键
         if (string.IsNullOrEmpty(SearchBox.Text) && TryResolveQuickKey(e.Key, out _)) e.Handled = true;
     }
 
