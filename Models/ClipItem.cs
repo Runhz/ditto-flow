@@ -157,7 +157,7 @@ public sealed class ClipItem : INotifyPropertyChanged
         }
     }
 
-    // 只有数字键 1~9 能直接粘贴，其余行不显示编号，避免出现 28、29 这类按不出来的数字
+    // 只有 1~9 能作为快捷编号（Ctrl+数字键选中），其余行不显示编号，避免出现 28、29 这类按不出来的数字
     public string QuickKeyText => ViewportQuickKey is >= 1 and <= 9
         ? ViewportQuickKey.Value.ToString()
         : string.Empty;

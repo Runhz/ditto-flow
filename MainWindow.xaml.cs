@@ -1147,7 +1147,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
 
     private void QuickKeyPill_Click(object sender, RoutedEventArgs e)
     {
-        ShowToast("💡 按键盘数字键 1~9 即可秒速粘贴对应编号的项目", "\uE765");
+        ShowToast("💡 按住 Ctrl 再按数字键 1~9，选中对应编号的项目，回车粘贴", "\uE765");
     }
 
     private async void PreviewPill_Click(object sender, RoutedEventArgs e)
@@ -2378,7 +2378,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             ShowToast("✨ 列表已刷新", "\uE72C");
             return;
         }
-        // Ctrl + 数字键：只选中对应条目（不粘贴、不关面板），看清内容后再决定；数字键单独按仍是直接粘贴
+        // Ctrl + 数字键：只选中对应条目（不粘贴、不关面板），看清内容后回车粘贴
         if (Keyboard.Modifiers == ModifierKeys.Control && string.IsNullOrEmpty(SearchBox.Text) && TryResolveQuickKey(e.Key, out var selectKey))
         {
             e.Handled = true;
@@ -2419,16 +2419,8 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             if (ClipList.SelectedItem is not null) ClipList.ScrollIntoView(ClipList.SelectedItem);
             return;
         }
-        if (string.IsNullOrEmpty(SearchBox.Text) && TryResolveQuickKey(e.Key, out var keyNum))
-        {
-            e.Handled = true;
-            await EnsureCurrentResultsAsync();
-            if (ResolveQuickKeyItem(Items, keyNum) is { } targetItem)
-            {
-                SelectedItem = targetItem;
-                await PasteSelectedAsync();
-            }
-        }
+        // 单独的 1~9 不再直接粘贴：拦下来不做处理，免得列表自己按首字母跳动；选条目请用 Ctrl+数字键
+        if (string.IsNullOrEmpty(SearchBox.Text) && TryResolveQuickKey(e.Key, out _)) e.Handled = true;
     }
 
     /// <summary>数字键 1~9（主键盘或小键盘）映射成快捷编号；其他按键返回 false。</summary>
