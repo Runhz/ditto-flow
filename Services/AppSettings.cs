@@ -21,8 +21,8 @@ public sealed class AppSettings
 
     public string AccentTheme
     {
-        get => ReadChoice("AccentTheme", "blue", "blue", "mint", "purple", "orange");
-        set => WriteString("AccentTheme", NormalizeChoice(value, "blue", "blue", "mint", "purple", "orange"));
+        get => ReadChoice("AccentTheme", "terracotta", "terracotta", "blue", "mint", "purple", "orange");
+        set => WriteString("AccentTheme", NormalizeChoice(value, "terracotta", "terracotta", "blue", "mint", "purple", "orange"));
     }
 
     public string ListDensity

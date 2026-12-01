@@ -18,6 +18,7 @@ public sealed partial class ClipRepository
         """;
 
     private readonly string _connectionString;
+    private readonly SemaphoreSlim _writeLock = new(1, 1);
 
     public ClipRepository(string? databasePath = null)
     {
@@ -141,4 +142,74 @@ public sealed partial class ClipRepository
         }
         return new ClipPage(items, nextCursor, total);
     }
+
+    private async Task<T> ExecuteWriteAsync<T>(
+        Func<SqliteConnection, SqliteTransaction, Task<(T Result, bool Vacuum)>> action,
+        CancellationToken cancellationToken = default)
+    {
+        return await Task.Run(async () =>
+        {
+            await _writeLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+            try
+            {
+                await using var connection = await OpenAsync(cancellationToken).ConfigureAwait(false);
+                T result;
+                bool vacuum;
+                await using (var transaction = connection.BeginTransaction(deferred: false))
+                {
+                    (result, vacuum) = await action(connection, transaction).ConfigureAwait(false);
+                    await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+                }
+                if (vacuum) Execute(connection, "PRAGMA incremental_vacuum;");
+                return result;
+            }
+            finally
+            {
+                _writeLock.Release();
+            }
+        }, cancellationToken).ConfigureAwait(false);
+    }
+
+    private Task<T> ExecuteWriteAsync<T>(
+        Func<SqliteConnection, SqliteTransaction, Task<T>> action,
+        bool vacuumAfterCommit = false,
+        CancellationToken cancellationToken = default) =>
+        ExecuteWriteAsync(async (connection, transaction) =>
+        {
+            var result = await action(connection, transaction).ConfigureAwait(false);
+            return (result, vacuumAfterCommit);
+        }, cancellationToken);
+
+    private Task ExecuteWriteAsync(
+        Func<SqliteConnection, SqliteTransaction, Task> action,
+        bool vacuumAfterCommit = false,
+        CancellationToken cancellationToken = default) =>
+        ExecuteWriteAsync(async (connection, transaction) =>
+        {
+            await action(connection, transaction).ConfigureAwait(false);
+            return (true, vacuumAfterCommit);
+        }, cancellationToken);
+
+    /// <summary>窗口隐藏空闲时释放 SQLite 页缓存与连接池，降低常驻内存占用。</summary>
+    public Task ReleaseIdleMemoryAsync(CancellationToken cancellationToken = default) => Task.Run(async () =>
+    {
+        if (!await _writeLock.WaitAsync(0, cancellationToken).ConfigureAwait(false))
+        {
+            return;
+        }
+        try
+        {
+            await using var connection = await OpenAsync(cancellationToken).ConfigureAwait(false);
+            Execute(connection, "PRAGMA shrink_memory;");
+        }
+        catch
+        {
+            // 空闲内存回收失败不影响主流程
+        }
+        finally
+        {
+            _writeLock.Release();
+            SqliteConnection.ClearAllPools();
+        }
+    }, cancellationToken);
 }

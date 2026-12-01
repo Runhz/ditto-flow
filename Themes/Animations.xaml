@@ -1,78 +1,80 @@
 <ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
                     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
 
-    <!-- 丰富自然的物理缓动曲线 -->
+    <!-- =========================================================================
+         Ditto Flow v3.0 — Snappy Zero-Stutter Physics & Easing Curves
+         ========================================================================= -->
     <CubicEase x:Key="FluentCubicEaseOut" EasingMode="EaseOut"/>
     <CubicEase x:Key="FluentCubicEaseInOut" EasingMode="EaseInOut"/>
     <QuadraticEase x:Key="FluentQuadEaseOut" EasingMode="EaseOut"/>
     <CircleEase x:Key="FluentCircleEaseOut" EasingMode="EaseOut"/>
     <QuarticEase x:Key="FluentQuartEaseOut" EasingMode="EaseOut"/>
-    <BackEase x:Key="FluentBackEaseOut" EasingMode="EaseOut" Amplitude="0.25"/>
+    <BackEase x:Key="FluentBackEaseOut" EasingMode="EaseOut" Amplitude="0.35"/>
 
-    <!-- 通用淡入淡出动画 -->
-    <Storyboard x:Key="FadeInStoryboard">
+    <!-- Generic Fade Transitions -->
+    <Storyboard x:Key="FadeInStoryboard" Timeline.DesiredFrameRate="120">
         <DoubleAnimation Storyboard.TargetProperty="Opacity"
                          From="0.0" To="1.0"
-                         Duration="0:0:0.18"
-                         EasingFunction="{StaticResource FluentCubicEaseOut}"/>
-    </Storyboard>
-
-    <Storyboard x:Key="FadeOutStoryboard">
-        <DoubleAnimation Storyboard.TargetProperty="Opacity"
-                         From="1.0" To="0.0"
-                         Duration="0:0:0.14"
-                         EasingFunction="{StaticResource FluentCubicEaseOut}"/>
-    </Storyboard>
-
-    <!-- 主面板呼出时的柔和浮现动效（微缩放 + 微上浮 + 淡入） -->
-    <Storyboard x:Key="WindowShowStoryboard">
-        <DoubleAnimation Storyboard.TargetProperty="Opacity"
-                         From="0.0" To="1.0"
-                         Duration="0:0:0.18"
-                         EasingFunction="{StaticResource FluentQuartEaseOut}"/>
-        <DoubleAnimation Storyboard.TargetProperty="(UIElement.RenderTransform).(TransformGroup.Children)[0].(TranslateTransform.Y)"
-                         From="12.0" To="0.0"
-                         Duration="0:0:0.2"
-                         EasingFunction="{StaticResource FluentQuartEaseOut}"/>
-        <DoubleAnimation Storyboard.TargetProperty="(UIElement.RenderTransform).(TransformGroup.Children)[1].(ScaleTransform.ScaleX)"
-                         From="0.97" To="1.0"
-                         Duration="0:0:0.2"
-                         EasingFunction="{StaticResource FluentQuartEaseOut}"/>
-        <DoubleAnimation Storyboard.TargetProperty="(UIElement.RenderTransform).(TransformGroup.Children)[1].(ScaleTransform.ScaleY)"
-                         From="0.97" To="1.0"
-                         Duration="0:0:0.2"
-                         EasingFunction="{StaticResource FluentQuartEaseOut}"/>
-    </Storyboard>
-
-    <!-- 设置浮层弹窗入场动效：暗化背景 + 弹簧轻盈升起 -->
-    <Storyboard x:Key="DialogSlideUpStoryboard">
-        <DoubleAnimation Storyboard.TargetProperty="Opacity"
-                         From="0.0" To="1.0"
-                         Duration="0:0:0.2"
-                         EasingFunction="{StaticResource FluentCubicEaseOut}"/>
-        <DoubleAnimation Storyboard.TargetProperty="(UIElement.RenderTransform).(TransformGroup.Children)[0].(TranslateTransform.Y)"
-                         From="18.0" To="0.0"
-                         Duration="0:0:0.25"
-                         EasingFunction="{StaticResource FluentBackEaseOut}"/>
-        <DoubleAnimation Storyboard.TargetProperty="(UIElement.RenderTransform).(TransformGroup.Children)[1].(ScaleTransform.ScaleX)"
-                         From="0.95" To="1.0"
-                         Duration="0:0:0.25"
-                         EasingFunction="{StaticResource FluentBackEaseOut}"/>
-        <DoubleAnimation Storyboard.TargetProperty="(UIElement.RenderTransform).(TransformGroup.Children)[1].(ScaleTransform.ScaleY)"
-                         From="0.95" To="1.0"
-                         Duration="0:0:0.25"
-                         EasingFunction="{StaticResource FluentBackEaseOut}"/>
-    </Storyboard>
-
-    <!-- 设置浮层弹窗退场动效 -->
-    <Storyboard x:Key="DialogSlideDownStoryboard">
-        <DoubleAnimation Storyboard.TargetProperty="Opacity"
-                         From="1.0" To="0.0"
                          Duration="0:0:0.15"
                          EasingFunction="{StaticResource FluentCubicEaseOut}"/>
+    </Storyboard>
+
+    <Storyboard x:Key="FadeOutStoryboard" Timeline.DesiredFrameRate="120">
+        <DoubleAnimation Storyboard.TargetProperty="Opacity"
+                         From="1.0" To="0.0"
+                         Duration="0:0:0.12"
+                         EasingFunction="{StaticResource FluentCubicEaseOut}"/>
+    </Storyboard>
+
+    <!-- Main Panel Reveal -->
+    <Storyboard x:Key="WindowShowStoryboard" Timeline.DesiredFrameRate="120">
+        <DoubleAnimation Storyboard.TargetProperty="Opacity"
+                         From="0.0" To="1.0"
+                         Duration="0:0:0.16"
+                         EasingFunction="{StaticResource FluentQuartEaseOut}"/>
         <DoubleAnimation Storyboard.TargetProperty="(UIElement.RenderTransform).(TransformGroup.Children)[0].(TranslateTransform.Y)"
-                         From="0.0" To="12.0"
-                         Duration="0:0:0.15"
+                         From="10.0" To="0.0"
+                         Duration="0:0:0.18"
+                         EasingFunction="{StaticResource FluentQuartEaseOut}"/>
+        <DoubleAnimation Storyboard.TargetProperty="(UIElement.RenderTransform).(TransformGroup.Children)[1].(ScaleTransform.ScaleX)"
+                         From="0.975" To="1.0"
+                         Duration="0:0:0.18"
+                         EasingFunction="{StaticResource FluentQuartEaseOut}"/>
+        <DoubleAnimation Storyboard.TargetProperty="(UIElement.RenderTransform).(TransformGroup.Children)[1].(ScaleTransform.ScaleY)"
+                         From="0.975" To="1.0"
+                         Duration="0:0:0.18"
+                         EasingFunction="{StaticResource FluentQuartEaseOut}"/>
+    </Storyboard>
+
+    <!-- Modal / Sheet Entrance -->
+    <Storyboard x:Key="DialogSlideUpStoryboard" Timeline.DesiredFrameRate="120">
+        <DoubleAnimation Storyboard.TargetProperty="Opacity"
+                         From="0.0" To="1.0"
+                         Duration="0:0:0.16"
+                         EasingFunction="{StaticResource FluentCubicEaseOut}"/>
+        <DoubleAnimation Storyboard.TargetProperty="(UIElement.RenderTransform).(TransformGroup.Children)[0].(TranslateTransform.Y)"
+                         From="14.0" To="0.0"
+                         Duration="0:0:0.22"
+                         EasingFunction="{StaticResource FluentBackEaseOut}"/>
+        <DoubleAnimation Storyboard.TargetProperty="(UIElement.RenderTransform).(TransformGroup.Children)[1].(ScaleTransform.ScaleX)"
+                         From="0.96" To="1.0"
+                         Duration="0:0:0.22"
+                         EasingFunction="{StaticResource FluentBackEaseOut}"/>
+        <DoubleAnimation Storyboard.TargetProperty="(UIElement.RenderTransform).(TransformGroup.Children)[1].(ScaleTransform.ScaleY)"
+                         From="0.96" To="1.0"
+                         Duration="0:0:0.22"
+                         EasingFunction="{StaticResource FluentBackEaseOut}"/>
+    </Storyboard>
+
+    <!-- Modal / Sheet Dismissal -->
+    <Storyboard x:Key="DialogSlideDownStoryboard" Timeline.DesiredFrameRate="120">
+        <DoubleAnimation Storyboard.TargetProperty="Opacity"
+                         From="1.0" To="0.0"
+                         Duration="0:0:0.13"
+                         EasingFunction="{StaticResource FluentCubicEaseOut}"/>
+        <DoubleAnimation Storyboard.TargetProperty="(UIElement.RenderTransform).(TransformGroup.Children)[0].(TranslateTransform.Y)"
+                         From="0.0" To="10.0"
+                         Duration="0:0:0.13"
                          EasingFunction="{StaticResource FluentCubicEaseOut}"/>
     </Storyboard>
 

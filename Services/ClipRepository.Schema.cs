@@ -85,6 +85,21 @@ public sealed partial class ClipRepository
         FullTextSearchEnabled = TryInitializeFullText(connection);
     }
 
+    private const string UpdateFtsTriggerSql = """
+        CREATE TRIGGER clips_fts_au AFTER UPDATE OF text, pinyin, ocr_text, source_app, title ON clips
+        WHEN old.text IS NOT new.text
+          OR old.pinyin IS NOT new.pinyin
+          OR old.ocr_text IS NOT new.ocr_text
+          OR old.source_app IS NOT new.source_app
+          OR old.title IS NOT new.title
+        BEGIN
+            INSERT INTO clips_fts(clips_fts, rowid, text, pinyin, ocr_text, source_app, title)
+            VALUES ('delete', old.id, old.text, old.pinyin, old.ocr_text, old.source_app, old.title);
+            INSERT INTO clips_fts(rowid, text, pinyin, ocr_text, source_app, title)
+            VALUES (new.id, new.text, new.pinyin, new.ocr_text, new.source_app, new.title);
+        END;
+        """;
+
     private static bool TryInitializeFullText(SqliteConnection connection)
     {
         try
@@ -92,11 +107,15 @@ public sealed partial class ClipRepository
             using var probe = connection.CreateCommand();
             probe.CommandText = "SELECT COUNT(*) FROM sqlite_master WHERE name = 'clips_fts';";
             var exists = Convert.ToInt64(probe.ExecuteScalar()) > 0;
-            if (exists) return true;
+            if (exists)
+            {
+                EnsureUpdatedFtsTrigger(connection);
+                return true;
+            }
 
             using var transaction = connection.BeginTransaction();
             // 外部内容表：索引不重复存正文，触发器保持与 clips 同步；trigram 支持中英文任意子串匹配
-            Execute(connection, """
+            Execute(connection, $"""
                 CREATE VIRTUAL TABLE clips_fts USING fts5(
                     text, pinyin, ocr_text, source_app, title,
                     content='clips', content_rowid='id', tokenize='trigram');
@@ -108,12 +127,7 @@ public sealed partial class ClipRepository
                     INSERT INTO clips_fts(clips_fts, rowid, text, pinyin, ocr_text, source_app, title)
                     VALUES ('delete', old.id, old.text, old.pinyin, old.ocr_text, old.source_app, old.title);
                 END;
-                CREATE TRIGGER clips_fts_au AFTER UPDATE OF text, pinyin, ocr_text, source_app, title ON clips BEGIN
-                    INSERT INTO clips_fts(clips_fts, rowid, text, pinyin, ocr_text, source_app, title)
-                    VALUES ('delete', old.id, old.text, old.pinyin, old.ocr_text, old.source_app, old.title);
-                    INSERT INTO clips_fts(rowid, text, pinyin, ocr_text, source_app, title)
-                    VALUES (new.id, new.text, new.pinyin, new.ocr_text, new.source_app, new.title);
-                END;
+                {UpdateFtsTriggerSql}
                 INSERT INTO clips_fts(clips_fts) VALUES ('rebuild');
                 """, transaction);
             transaction.Commit();
@@ -124,6 +138,24 @@ public sealed partial class ClipRepository
             App.LogDebug($"FTS5 unavailable, falling back to LIKE search: {exception.Message}");
             return false;
         }
+    }
+
+    private static void EnsureUpdatedFtsTrigger(SqliteConnection connection)
+    {
+        using var check = connection.CreateCommand();
+        check.CommandText = "SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = 'clips_fts_au';";
+        var existingSql = Convert.ToString(check.ExecuteScalar());
+        if (existingSql is not null && existingSql.Contains("WHEN old.text IS NOT new.text", StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
+
+        using var transaction = connection.BeginTransaction();
+        Execute(connection, $"""
+            DROP TRIGGER IF EXISTS clips_fts_au;
+            {UpdateFtsTriggerSql}
+            """, transaction);
+        transaction.Commit();
     }
 
     private static void Execute(SqliteConnection connection, string sql, SqliteTransaction? transaction = null)

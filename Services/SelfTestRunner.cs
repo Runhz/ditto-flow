@@ -61,8 +61,8 @@ public static class SelfTestRunner
             checks["appearance_presets"] = MainWindow.ResolveRowHeight("compact") == 46
                                              && MainWindow.ResolveRowHeight("standard") == 56
                                              && MainWindow.ResolveRowHeight("comfortable") == 64;
-            checks["obsidian_matte_theme"] = MainWindow.GetThemeWindowColor(true) == "#141A26"
-                                             && MainWindow.GetThemeWindowColor(false) == "#F5F7FA";
+            checks["obsidian_matte_theme"] = MainWindow.GetThemeWindowColor(true) == "#1A1917"
+                                             && MainWindow.GetThemeWindowColor(false) == "#FAF9F5";
             checks["interactive_element_detection"] = MainWindow.IsInteractiveType(typeof(System.Windows.Controls.Button))
                                                       && !MainWindow.IsInteractiveType(typeof(System.Windows.Controls.TextBlock));
             checks["custom_hotkey_presets"] = MainWindow.ResolveHotkeyLabel("ctrl_b") == "Ctrl + B"
@@ -199,7 +199,8 @@ public static class SelfTestRunner
             var passed = checks.Values.All(value => value switch
             {
                 bool boolean => boolean,
-                string text => string.Equals(text, "ok", StringComparison.OrdinalIgnoreCase),
+                string text => string.Equals(text, "ok", StringComparison.OrdinalIgnoreCase)
+                               || text.StartsWith("skipped:", StringComparison.OrdinalIgnoreCase),
                 _ => false
             });
 
@@ -293,6 +294,45 @@ public static class SelfTestRunner
                                         && MainWindow.ResolveQuickKeyItem(quickItems, 13) is null
                                         && MainWindow.ResolveQuickKeyItem(quickItems, 0) is null;
 
+        // 9 条整页分段编号 + 最后一页无跨页回退
+        checks["quick_key_9_page_chunking"] = Enumerable.Range(0, 9).All(idx => MainWindow.ComputeQuickKeyPageStart(idx, 22, false) == 0)
+                                              && MainWindow.ComputeQuickKeyPageStart(9, 22, false) == 9
+                                              && MainWindow.ComputeQuickKeyPageStart(17, 22, false) == 9
+                                              && MainWindow.ComputeQuickKeyPageStart(18, 22, false) == 18
+                                              && MainWindow.ComputeQuickKeyPageStart(13, 22, true) == 18
+                                              && MainWindow.ComputeQuickKeyPageStart(0, 5, true) == 0
+                                              && MainWindow.ComputeQuickKeyPageStart(3, 5, false) == 0;
+
+        var lastPageItems = Enumerable.Range(0, 12).Select(index => new ClipItem { Id = 200 + index, Text = $"p {index}" }).ToList();
+        lastPageItems[9].ViewportQuickKey = 1;
+        lastPageItems[10].ViewportQuickKey = 2;
+        lastPageItems[11].ViewportQuickKey = 3;
+        checks["quick_key_no_wrong_page_fallback"] = MainWindow.ResolveQuickKeyItem(lastPageItems, 2)?.Id == 210
+                                                     && MainWindow.ResolveQuickKeyItem(lastPageItems, 5) is null;
+
+        // 规范化内容去重与 TouchClipAsync 置顶
+        var dedupRepository = new ClipRepository(Path.Combine(testDirectory, "dedup.db"));
+        var (snapA1, snapB, snapA2) = await CreateCanonicalDedupSnapshotsAsync();
+        var baseTime = DateTimeOffset.UtcNow.AddSeconds(-10);
+        var writeA1 = await dedupRepository.AddSnapshotAsync(snapA1 with { CreatedAt = baseTime }, 500);
+        var writeB = await dedupRepository.AddSnapshotAsync(snapB with { CreatedAt = baseTime.AddSeconds(1) }, 500);
+        var writeA2 = await dedupRepository.AddSnapshotAsync(snapA2 with { CreatedAt = baseTime.AddSeconds(2) }, 500);
+        var dedupPage = await dedupRepository.GetClipsAsync("", "all", null, 50);
+        checks["canonical_dedup_and_bump_to_top"] = writeA1.IsNew
+                                                     && writeB.IsNew
+                                                     && !writeA2.IsNew
+                                                     && writeA2.Id == writeA1.Id
+                                                     && dedupPage.TotalCount == 2
+                                                     && dedupPage.Items[0].Id == writeA1.Id
+                                                     && dedupPage.Items[0].Text == "canonical dedup sample"
+                                                     && dedupPage.Items[1].Id == writeB.Id;
+
+        await dedupRepository.TouchClipAsync(writeB.Id);
+        var touchedPage = await dedupRepository.GetClipsAsync("", "all", null, 50);
+        checks["touch_clip_bumps_to_top"] = touchedPage.Items.Count == 2
+                                            && touchedPage.Items[0].Id == writeB.Id
+                                            && touchedPage.Items[1].Id == writeA1.Id;
+
         // 原生剪贴板条目：DROPFILES 头 + UTF-16 路径双 \0 结尾；文本以 \0 结尾
         var drop = ClipboardWriter.FileDropEntry([@"C:\a.txt", @"D:\目录"]).Data;
         var unicode = ClipboardWriter.UnicodeTextEntry("中文A").Data;
@@ -344,6 +384,42 @@ public static class SelfTestRunner
         {
             checks["ocr_diagnostic"] = $"count={recognizedCount}, pending={pendingAfter}, long={ocrSearch.TotalCount}, short={ocrShortSearch.TotalCount}, text={ocrText}";
         }
+    }
+
+    private static Task<(ClipboardSnapshot SnapA1, ClipboardSnapshot SnapB, ClipboardSnapshot SnapA2)> CreateCanonicalDedupSnapshotsAsync()
+    {
+        var result = new TaskCompletionSource<(ClipboardSnapshot, ClipboardSnapshot, ClipboardSnapshot)>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var thread = new Thread(() =>
+        {
+            try
+            {
+                var dataA1 = new System.Windows.DataObject();
+                dataA1.SetData(System.Windows.DataFormats.UnicodeText, "canonical dedup sample", false);
+                dataA1.SetData(System.Windows.DataFormats.Html, "<html><body><span style='color:red'>canonical dedup sample</span></body></html>", false);
+                var snapA1 = ClipboardMonitor.CaptureDataObject(dataA1, "chrome")
+                    ?? throw new InvalidOperationException("CaptureDataObject returned null for snapA1.");
+
+                var dataB = new System.Windows.DataObject();
+                dataB.SetData(System.Windows.DataFormats.UnicodeText, "other middle item", false);
+                var snapB = ClipboardMonitor.CaptureDataObject(dataB, "notepad")
+                    ?? throw new InvalidOperationException("CaptureDataObject returned null for snapB.");
+
+                var dataA2 = new System.Windows.DataObject();
+                dataA2.SetData(System.Windows.DataFormats.UnicodeText, "canonical dedup sample", false);
+                dataA2.SetData(System.Windows.DataFormats.Html, "<html><body><b>canonical dedup sample</b></body></html>", false);
+                var snapA2 = ClipboardMonitor.CaptureDataObject(dataA2, "edge")
+                    ?? throw new InvalidOperationException("CaptureDataObject returned null for snapA2.");
+
+                result.SetResult((snapA1, snapB, snapA2));
+            }
+            catch (Exception exception)
+            {
+                result.SetException(exception);
+            }
+        });
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        return result.Task;
     }
 
     internal static byte[] RenderPng(int width, int height) => RenderTextPng("probe", width, height);

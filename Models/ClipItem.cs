@@ -33,8 +33,6 @@ public sealed class ClipItem : INotifyPropertyChanged
             if (_rowNumber == value) return;
             _rowNumber = value;
             OnPropertyChanged();
-            OnPropertyChanged(nameof(QuickKeyText));
-            OnPropertyChanged(nameof(QuickKeyVisibility));
         }
     }
     /// <summary>列表里只是前 300 字前缀（见 IsTextTruncated）；需要完整正文时调用仓储的 GetTextAsync。</summary>
@@ -95,34 +93,104 @@ public sealed class ClipItem : INotifyPropertyChanged
 
     public string PinGlyph => _isPinned ? "\uE840" : "\uE718";
 
-    public System.Windows.Media.Geometry? PinGeometry
+    private static readonly System.Windows.Media.Geometry TextStrokeGeometry = FreezeGeometry(
+        "M 14 2 L 6 2 A 2 2 0 0 0 4 4 L 4 20 A 2 2 0 0 0 6 22 L 18 22 A 2 2 0 0 0 20 20 L 20 8 Z M 14 2 L 14 8 L 20 8 M 16 13 L 8 13 M 16 17 L 8 17 M 10 9 L 8 9");
+
+    private static readonly System.Windows.Media.Geometry CodeStrokeGeometry = FreezeGeometry(
+        "M 18 16 L 22 12 L 18 8 M 6 8 L 2 12 L 6 16 M 14.5 4 L 9.5 20");
+
+    private static readonly System.Windows.Media.Geometry LinkStrokeGeometry = FreezeGeometry(
+        "M 10 13 A 5 5 0 0 0 17.54 13.54 L 20.54 10.54 A 5 5 0 0 0 13.47 3.47 L 11.75 5.18 M 14 11 A 5 5 0 0 0 6.46 10.46 L 3.46 13.46 A 5 5 0 0 0 10.53 20.53 L 12.24 18.82");
+
+    private static readonly System.Windows.Media.Geometry ImageStrokeGeometry = FreezeGeometry(
+        "M 5 3 L 19 3 A 2 2 0 0 1 21 5 L 21 19 A 2 2 0 0 1 19 21 L 5 21 A 2 2 0 0 1 3 19 L 3 5 A 2 2 0 0 1 5 3 Z M 11 9 A 2 2 0 1 1 7 9 A 2 2 0 1 1 11 9 M 21 15 L 16 10 L 5 21");
+
+    private static readonly System.Windows.Media.Geometry FileStrokeGeometry = FreezeGeometry(
+        "M 20 20 A 2 2 0 0 0 22 18 L 22 8 A 2 2 0 0 0 20 6 L 12.07 6 A 2 2 0 0 1 10.41 5.11 L 9.59 3.89 A 2 2 0 0 0 7.93 3 L 4 3 A 2 2 0 0 0 2 5 L 2 18 A 2 2 0 0 0 4 20 Z");
+
+    private static readonly System.Windows.Media.Geometry ColorStrokeGeometry = FreezeGeometry(
+        "M 12 2 A 10 10 0 0 0 2 12 C 2 17.5 6.5 22 12 22 C 12.926 22 13.648 21.254 13.648 20.333 C 13.648 19.904 13.485 19.514 13.222 19.222 C 12.968 18.93 12.805 18.54 12.805 18.111 C 12.805 17.19 13.527 16.444 14.444 16.444 L 16.4 16.4 C 19.49 16.4 22 13.89 22 10.8 C 22 5.94 17.52 2 12 2 Z M 8.2 11.5 A 0.7 0.7 0 1 1 6.8 11.5 A 0.7 0.7 0 1 1 8.2 11.5 M 11.2 7.5 A 0.7 0.7 0 1 1 9.8 7.5 A 0.7 0.7 0 1 1 11.2 7.5 M 16.2 8.5 A 0.7 0.7 0 1 1 14.8 8.5 A 0.7 0.7 0 1 1 16.2 8.5");
+
+    private static readonly System.Windows.Media.Geometry SnippetStrokeGeometry = FreezeGeometry(
+        "M 10.5 3.5 C 11 9.5 13 11.5 19 12 C 13 12.5 11 14.5 10.5 20.5 C 10 14.5 8 12.5 2 12 C 8 11.5 10 9.5 10.5 3.5 Z M 19 3 L 19 7 M 17 5 L 21 5 M 19 18 L 19 20 M 18 19 L 20 19");
+
+    private static readonly System.Windows.Media.Geometry PinStrokeGeometry = FreezeGeometry(
+        "M 12 17 L 12 22 M 9 10.76 A 2 2 0 0 1 7.89 12.55 L 6.11 13.45 A 2 2 0 0 0 5 15.24 L 5 16 A 1 1 0 0 0 6 17 L 18 17 A 1 1 0 0 0 19 16 L 19 15.24 A 2 2 0 0 0 17.89 13.45 L 16.11 12.55 A 2 2 0 0 1 15 10.76 L 15 7 A 1 1 0 0 1 16 6 A 2 2 0 0 0 16 2 L 8 2 A 2 2 0 0 0 8 6 A 1 1 0 0 1 9 7 Z");
+
+    private static System.Windows.Media.Geometry FreezeGeometry(string pathData)
     {
-        get
-        {
-            var key = _isPinned ? "IconPinFilledGeometry" : "IconPinGeometry";
-            return System.Windows.Application.Current?.Resources[key] as System.Windows.Media.Geometry;
-        }
+        var geometry = System.Windows.Media.Geometry.Parse(pathData);
+        if (geometry.CanFreeze && !geometry.IsFrozen) geometry.Freeze();
+        return geometry;
     }
+
+    public System.Windows.Media.Geometry? PinGeometry => PinStrokeGeometry;
+
+    public System.Windows.Media.Geometry? PinOutlineGeometry => PinStrokeGeometry;
+
+    public System.Windows.Media.Geometry? UnpinnedIconGeometry => PinStrokeGeometry;
 
     public string PinTooltip => _isPinned ? "取消常用置顶" : "设为常用短语置顶 (📌)";
 
-    public System.Windows.Media.Geometry? IconGeometry
+    public System.Windows.Media.Geometry? IconGeometry => Kind switch
+    {
+        ClipKind.Image => ImageStrokeGeometry,
+        ClipKind.File => FileStrokeGeometry,
+        ClipKind.Code => CodeStrokeGeometry,
+        ClipKind.Link => LinkStrokeGeometry,
+        ClipKind.Color => ColorStrokeGeometry,
+        ClipKind.Snippet => SnippetStrokeGeometry,
+        _ => TextStrokeGeometry
+    };
+
+    public string KindKey => Kind switch
+    {
+        ClipKind.Code => "code",
+        ClipKind.Link => "link",
+        ClipKind.Image => "image",
+        ClipKind.File => "file",
+        ClipKind.Color => "color",
+        ClipKind.Snippet => "snippet",
+        _ => "text"
+    };
+
+    public string KindTagText => Kind switch
+    {
+        ClipKind.Code => "CODE",
+        ClipKind.Link => "URL",
+        ClipKind.Image => "IMG",
+        ClipKind.File => "FILE",
+        ClipKind.Color => "COLOR",
+        ClipKind.Snippet => "SNIP",
+        _ => "TEXT"
+    };
+
+    public string? ColorSwatchHex
     {
         get
         {
-            var key = Kind switch
+            if (Kind != ClipKind.Color || string.IsNullOrWhiteSpace(Text)) return null;
+            var raw = Text.Trim();
+            if (raw.StartsWith('#')) raw = raw[1..];
+            else if (raw.StartsWith("0x", StringComparison.OrdinalIgnoreCase)) raw = raw[2..];
+
+            if (raw.Length is not (3 or 6 or 8)) return null;
+            foreach (var ch in raw)
             {
-                ClipKind.Image => "IconImageGeometry",
-                ClipKind.File => "IconFileGeometry",
-                ClipKind.Code => "IconCodeGeometry",
-                ClipKind.Link => "IconLinkGeometry",
-                ClipKind.Color => "IconColorGeometry",
-                ClipKind.Snippet => "IconSparklesGeometry",
-                _ => "IconDocTextGeometry"
-            };
-            return System.Windows.Application.Current?.Resources[key] as System.Windows.Media.Geometry;
+                if (!char.IsAsciiHexDigit(ch)) return null;
+            }
+
+            if (raw.Length == 3)
+            {
+                return $"#{raw[0]}{raw[0]}{raw[1]}{raw[1]}{raw[2]}{raw[2]}".ToUpperInvariant();
+            }
+
+            return "#" + raw.ToUpperInvariant();
         }
     }
+
+    public System.Windows.Visibility ColorSwatchVisibility =>
+        ColorSwatchHex is not null ? System.Windows.Visibility.Visible : System.Windows.Visibility.Collapsed;
 
     public System.Windows.Visibility ThumbnailVisibility => Thumbnail != null ? System.Windows.Visibility.Visible : System.Windows.Visibility.Collapsed;
     public System.Windows.Visibility IconVisibility => Thumbnail == null ? System.Windows.Visibility.Visible : System.Windows.Visibility.Collapsed;
@@ -203,8 +271,11 @@ public sealed class ClipItem : INotifyPropertyChanged
             _isMasked = value;
             OnPropertyChanged();
             OnPropertyChanged(nameof(DisplayText));
+            OnPropertyChanged(nameof(MaskDisplayText));
         }
     }
+
+    public string MaskDisplayText => DisplayText;
 
     public event PropertyChangedEventHandler? PropertyChanged;
 
@@ -290,8 +361,8 @@ public sealed class ClipItem : INotifyPropertyChanged
     public string FavoriteColor => IsFavorite ? AccentHex : "#70879A";
 
     public System.Windows.Media.Brush PinColor => _isPinned
-        ? System.Windows.Application.Current.Resources["AccentBrush"] as System.Windows.Media.Brush ?? System.Windows.Media.Brushes.DodgerBlue
-        : System.Windows.Application.Current.Resources["TextSecondaryBrush"] as System.Windows.Media.Brush ?? System.Windows.Media.Brushes.SlateGray;
+        ? System.Windows.Application.Current?.Resources["AccentBrush"] as System.Windows.Media.Brush ?? System.Windows.Media.Brushes.DodgerBlue
+        : System.Windows.Application.Current?.Resources["TextSecondaryBrush"] as System.Windows.Media.Brush ?? System.Windows.Media.Brushes.SlateGray;
 
     public System.Windows.Visibility PinVisibility => _isPinned ? System.Windows.Visibility.Visible : System.Windows.Visibility.Collapsed;
 

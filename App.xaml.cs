@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.IO;
 using System.Windows;
 using DittoFlow.Services;
@@ -180,16 +181,58 @@ public partial class App : System.Windows.Application
         base.OnExit(e);
     }
 
+    private static readonly bool IsDebugLoggingEnabled =
+        string.Equals(Environment.GetEnvironmentVariable("DITTOFLOW_DEBUG"), "1", StringComparison.Ordinal);
+    private static readonly ConcurrentQueue<string> DebugLogQueue = new();
+    private static readonly AutoResetEvent DebugLogSignal = new(false);
+    private static int _debugWriterStarted;
+
     internal static void LogDebug(string message)
     {
+        if (!IsDebugLoggingEnabled) return;
         try
         {
-            var logPath = Path.Combine(Path.GetTempPath(), "ditto-flow-debug.log");
-            // 日志超过 2MB 时轮换一次，避免常驻进程的调试日志无限增长
-            var info = new FileInfo(logPath);
-            if (info.Exists && info.Length > 2 * 1024 * 1024) File.Move(logPath, logPath + ".old", overwrite: true);
-            File.AppendAllText(logPath, $"{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff} [{Environment.ProcessId}]: {message}\r\n");
+            DebugLogQueue.Enqueue($"{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff} [{Environment.ProcessId}]: {message}\r\n");
+            EnsureDebugWriterStarted();
+            DebugLogSignal.Set();
         }
         catch { }
+    }
+
+    private static void EnsureDebugWriterStarted()
+    {
+        if (Interlocked.CompareExchange(ref _debugWriterStarted, 1, 0) != 0) return;
+        var thread = new Thread(DrainDebugLogLoop)
+        {
+            Name = "DittoFlowDebugLogger",
+            IsBackground = true
+        };
+        thread.Start();
+    }
+
+    private static void DrainDebugLogLoop()
+    {
+        var logPath = Path.Combine(Path.GetTempPath(), "ditto-flow-debug.log");
+        var batch = new System.Text.StringBuilder();
+        while (true)
+        {
+            DebugLogSignal.WaitOne(500);
+            try
+            {
+                batch.Clear();
+                while (DebugLogQueue.TryDequeue(out var line))
+                {
+                    batch.Append(line);
+                }
+                if (batch.Length == 0) continue;
+                var info = new FileInfo(logPath);
+                if (info.Exists && info.Length > 2 * 1024 * 1024)
+                {
+                    File.Move(logPath, logPath + ".old", overwrite: true);
+                }
+                File.AppendAllText(logPath, batch.ToString());
+            }
+            catch { }
+        }
     }
 }

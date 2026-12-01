@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Collections.Specialized;
 using System.IO;
 using System.Security.Cryptography;
@@ -5,6 +6,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Windows;
+using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using DittoFlow.Models;
 using Microsoft.Win32;
@@ -19,6 +21,8 @@ namespace DittoFlow.Services;
 public sealed partial class ClipboardMonitor
 {
     private const string RegistryPath = @"HKEY_CURRENT_USER\Software\DittoFlow";
+    private const long MaxCanonicalImagePixels = 16_000_000;
+    private static readonly int[] CaptureRetryDelaysMs = [30, 50, 70, 90, 110, 140, 180];
     private uint _ignoredSequence;
 
     public ClipboardMonitor()
@@ -43,7 +47,8 @@ public sealed partial class ClipboardMonitor
     {
         if (IsPaused || IsOwnUpdate(NativeMethods.GetClipboardSequenceNumber(), Volatile.Read(ref _ignoredSequence))) return null;
         RawClipboardData? raw = null;
-        for (var attempt = 0; attempt < 5; attempt++)
+        var maxAttempts = CaptureRetryDelaysMs.Length + 1;
+        for (var attempt = 0; attempt < maxAttempts; attempt++)
         {
             cancellationToken.ThrowIfCancellationRequested();
             try
@@ -53,12 +58,16 @@ public sealed partial class ClipboardMonitor
                 raw = ReadRaw(dataObject);
                 break;
             }
-            catch (System.Runtime.InteropServices.COMException) when (attempt < 4)
+            catch (System.Runtime.InteropServices.COMException) when (attempt < CaptureRetryDelaysMs.Length)
             {
-                await Task.Delay(40 * (attempt + 1), cancellationToken);
+                await Task.Delay(CaptureRetryDelaysMs[attempt], cancellationToken);
             }
-            catch (System.Runtime.InteropServices.COMException)
+            catch (System.Runtime.InteropServices.COMException exception)
             {
+                App.LogDebug(
+                    $"Clipboard capture failed after {maxAttempts} attempts from '{sourceApp}' " +
+                    $"(held by {NativeMethods.DescribeWindow(NativeMethods.GetOpenClipboardWindow())}): " +
+                    $"0x{exception.HResult:X8} {exception.Message}");
                 return null;
             }
         }
@@ -117,12 +126,15 @@ public sealed partial class ClipboardMonitor
         }
 
         byte[]? png = null;
+        BitmapSource? bitmap = null;
         ClipThumbnail? thumbnail = null;
         if (raw.Image is { } image)
         {
             try
             {
-                var bitmap = image.Bitmap ?? (image.Dib is not null ? ImageCodec.DecodeBitmap(image.Dib, isDib: true) : null);
+                bitmap = image.Bitmap is not null
+                    ? ImageCodec.EnsureOpaqueAlpha(image.Bitmap)
+                    : image.Dib is not null ? ImageCodec.DecodeBitmap(image.Dib, isDib: true) : null;
                 png = image.Png ?? (bitmap is not null ? ImageCodec.EncodePng(bitmap) : null);
                 if (png is not null)
                 {
@@ -132,6 +144,7 @@ public sealed partial class ClipboardMonitor
             catch (Exception exception) when (exception is IOException or ArgumentException or NotSupportedException or InvalidOperationException)
             {
                 png = null;
+                bitmap = null;
             }
             if (png is not null) formats.Add(new ClipboardFormatData("PNG", png));
         }
@@ -140,7 +153,8 @@ public sealed partial class ClipboardMonitor
         var kind = raw.Files.Length > 0
             ? ClipKind.File
             : png is not null ? ClipKind.Image : DetectTextKind(text);
-        return new ClipboardSnapshot(text, kind, sourceApp, formats, DateTimeOffset.Now, ComputeHash(formats), thumbnail);
+        var contentHash = ComputeCanonicalHash(kind, text, raw.Files, png, bitmap);
+        return new ClipboardSnapshot(text, kind, sourceApp, formats, DateTimeOffset.Now, contentHash, thumbnail);
     }
 
     public static string ComputeHash(IEnumerable<ClipboardFormatData> formats)
@@ -154,6 +168,94 @@ public sealed partial class ClipboardMonitor
             incremental.AppendData([0]);
         }
         return Convert.ToHexString(incremental.GetHashAndReset());
+    }
+
+    public static string ComputeCanonicalHash(ClipKind kind, string text, string[] files, byte[]? png, BitmapSource? bitmap)
+    {
+        using var incremental = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        switch (kind)
+        {
+            case ClipKind.File:
+            {
+                incremental.AppendData("FILE\0"u8);
+                var normalized = string.Join(
+                    '\n',
+                    (files ?? [])
+                    .Select(path => (path ?? string.Empty).Trim().ToLowerInvariant())
+                    .OrderBy(path => path, StringComparer.OrdinalIgnoreCase));
+                incremental.AppendData(Encoding.UTF8.GetBytes(normalized));
+                return Convert.ToHexString(incremental.GetHashAndReset());
+            }
+            case ClipKind.Image:
+            {
+                if (TryExtractCanonicalImagePixels(bitmap, png, out var width, out var height, out var pixels))
+                {
+                    incremental.AppendData("IMAGE\0"u8);
+                    Span<byte> dimensions = stackalloc byte[8];
+                    BinaryPrimitives.WriteInt32LittleEndian(dimensions[..4], width);
+                    BinaryPrimitives.WriteInt32LittleEndian(dimensions[4..], height);
+                    incremental.AppendData(dimensions);
+                    incremental.AppendData(pixels);
+                    return Convert.ToHexString(incremental.GetHashAndReset());
+                }
+
+                incremental.AppendData("IMAGE\0"u8);
+                if (png is { Length: > 0 }) incremental.AppendData(png);
+                return Convert.ToHexString(incremental.GetHashAndReset());
+            }
+            default:
+            {
+                incremental.AppendData("TEXT\0"u8);
+                var normalized = (text ?? string.Empty).Replace("\r\n", "\n").Replace("\r", "\n");
+                incremental.AppendData(Encoding.UTF8.GetBytes(normalized));
+                return Convert.ToHexString(incremental.GetHashAndReset());
+            }
+        }
+    }
+
+    private static bool TryExtractCanonicalImagePixels(
+        BitmapSource? bitmap,
+        byte[]? png,
+        out int width,
+        out int height,
+        out byte[] pixels)
+    {
+        width = 0;
+        height = 0;
+        pixels = [];
+        try
+        {
+            BitmapSource? source = bitmap;
+            if (source is null && png is { Length: > 0 })
+            {
+                using var stream = new MemoryStream(png, writable: false);
+                var decoder = BitmapDecoder.Create(
+                    stream,
+                    BitmapCreateOptions.PreservePixelFormat | BitmapCreateOptions.IgnoreColorProfile,
+                    BitmapCacheOption.OnLoad);
+                if (decoder.Frames.Count > 0) source = decoder.Frames[0];
+            }
+
+            if (source is null || source.PixelWidth <= 0 || source.PixelHeight <= 0) return false;
+            if ((long)source.PixelWidth * source.PixelHeight > MaxCanonicalImagePixels) return false;
+
+            var bgra = source.Format == PixelFormats.Bgra32
+                ? source
+                : new FormatConvertedBitmap(source, PixelFormats.Bgra32, null, 0);
+            width = bgra.PixelWidth;
+            height = bgra.PixelHeight;
+            var stride = width * 4;
+            pixels = new byte[height * stride];
+            bgra.CopyPixels(pixels, stride, 0);
+            return true;
+        }
+        catch (Exception exception) when (exception is IOException or ArgumentException or NotSupportedException or InvalidOperationException)
+        {
+            width = 0;
+            height = 0;
+            pixels = [];
+            return false;
+        }
     }
 
     public static ClipKind DetectTextKind(string text)

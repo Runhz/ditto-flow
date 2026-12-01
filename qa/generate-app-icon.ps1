@@ -9,7 +9,11 @@ chcp 65001 > $null
 [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 $OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 
-Add-Type -AssemblyName System.Drawing.Common
+try {
+    Add-Type -AssemblyName System.Drawing.Common -ErrorAction Stop
+} catch {
+    Add-Type -AssemblyName System.Drawing -ErrorAction Stop
+}
 
 function New-RoundedRectanglePath {
     param(
@@ -18,7 +22,13 @@ function New-RoundedRectanglePath {
     )
 
     $path = [System.Drawing.Drawing2D.GraphicsPath]::new()
-    $diameter = $Radius * 2
+    $r = [Math]::Min($Radius, [Math]::Min($Rectangle.Width, $Rectangle.Height) / 2.0)
+    $diameter = $r * 2.0
+    if ($diameter -le 0.01) {
+        $path.AddRectangle($Rectangle)
+        return $path
+    }
+
     $arc = [System.Drawing.RectangleF]::new($Rectangle.X, $Rectangle.Y, $diameter, $diameter)
     $path.AddArc($arc, 180, 90)
     $arc.X = $Rectangle.Right - $diameter
@@ -44,74 +54,196 @@ function New-DittoFlowBitmap {
         $graphics.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
 
         $scale = $Size / 256.0
-        $outer = [System.Drawing.RectangleF]::new(10 * $scale, 10 * $scale, 236 * $scale, 236 * $scale)
-        $outerPath = New-RoundedRectanglePath $outer (58 * $scale)
+        $isSmall = $Size -le 24
+
+        # 1. Base canvas: matte warm obsidian squircle (#181614) with subtle warm rim (#38332E)
+        if ($isSmall) {
+            $outer = [System.Drawing.RectangleF]::new(6 * $scale, 6 * $scale, 244 * $scale, 244 * $scale)
+            $outerRadius = 56 * $scale
+        } else {
+            $outer = [System.Drawing.RectangleF]::new(10 * $scale, 10 * $scale, 236 * $scale, 236 * $scale)
+            $outerRadius = 60 * $scale
+        }
+
+        $outerPath = New-RoundedRectanglePath $outer $outerRadius
         try {
-            $gradient = [System.Drawing.Drawing2D.LinearGradientBrush]::new(
+            $baseGrad = [System.Drawing.Drawing2D.LinearGradientBrush]::new(
                 $outer,
-                [System.Drawing.ColorTranslator]::FromHtml('#00A6FF'),
-                [System.Drawing.ColorTranslator]::FromHtml('#6D4CFF'),
-                52.0)
-            try { $graphics.FillPath($gradient, $outerPath) } finally { $gradient.Dispose() }
-
-            $highlight = [System.Drawing.Drawing2D.LinearGradientBrush]::new(
-                [System.Drawing.RectangleF]::new(18 * $scale, 18 * $scale, 220 * $scale, 110 * $scale),
-                [System.Drawing.Color]::FromArgb(120, 255, 255, 255),
-                [System.Drawing.Color]::FromArgb(0, 255, 255, 255),
+                [System.Drawing.ColorTranslator]::FromHtml('#1B1916'),
+                [System.Drawing.ColorTranslator]::FromHtml('#151311'),
                 90.0)
-            try { $graphics.FillPath($highlight, $outerPath) } finally { $highlight.Dispose() }
+            $baseGrad.WrapMode = [System.Drawing.Drawing2D.WrapMode]::TileFlipXY
+            try { $graphics.FillPath($baseGrad, $outerPath) } finally { $baseGrad.Dispose() }
 
-            if ($Size -ge 32) {
-                $rimPen = [System.Drawing.Pen]::new([System.Drawing.Color]::FromArgb(105, 255, 255, 255), [Math]::Max(1.0, 2.0 * $scale))
-                try { $graphics.DrawPath($rimPen, $outerPath) } finally { $rimPen.Dispose() }
+            $savedClip = $graphics.Clip
+            $graphics.SetClip($outerPath)
+            try {
+                # Subtle architectural top warmth sheen (TileFlipXY avoids GDI+ wrap seam)
+                $sheenRect = [System.Drawing.RectangleF]::new($outer.X, $outer.Y, $outer.Width, $outer.Height * 0.55)
+                $sheen = [System.Drawing.Drawing2D.LinearGradientBrush]::new(
+                    $sheenRect,
+                    [System.Drawing.Color]::FromArgb(18, 250, 248, 242),
+                    [System.Drawing.Color]::FromArgb(0, 250, 248, 242),
+                    90.0)
+                $sheen.WrapMode = [System.Drawing.Drawing2D.WrapMode]::TileFlipXY
+                try { $graphics.FillPath($sheen, $outerPath) } finally { $sheen.Dispose() }
+
+                # Subtle architectural warm highlight rim (#38332E)
+                if ($Size -ge 24) {
+                    $rimWidth = [Math]::Max(1.0, 2.4 * $scale)
+                    $inset = $rimWidth * 0.5
+                    $rimRect = [System.Drawing.RectangleF]::new(
+                        $outer.X + $inset,
+                        $outer.Y + $inset,
+                        $outer.Width - ($inset * 2.0),
+                        $outer.Height - ($inset * 2.0))
+                    $rimPath = New-RoundedRectanglePath $rimRect ([Math]::Max(2.0, $outerRadius - $inset))
+                    try {
+                        $rimPen = [System.Drawing.Pen]::new([System.Drawing.ColorTranslator]::FromHtml('#38332E'), $rimWidth)
+                        try { $graphics.DrawPath($rimPen, $rimPath) } finally { $rimPen.Dispose() }
+                    }
+                    finally {
+                        $rimPath.Dispose()
+                    }
+                }
+            }
+            finally {
+                $graphics.Clip = $savedClip
+                $savedClip.Dispose()
             }
         }
         finally {
             $outerPath.Dispose()
         }
 
-        $backRect = [System.Drawing.RectangleF]::new(86 * $scale, 48 * $scale, 112 * $scale, 150 * $scale)
-        $backPath = New-RoundedRectanglePath $backRect (25 * $scale)
+        # 2. Rear tilted/offset sculptural card in luminous Claude Terracotta gradient
+        # Positioned so the top clip tab silhouettes cleanly against matte obsidian
+        if ($isSmall) {
+            $backCenterX = 152.0 * $scale
+            $backCenterY = 132.0 * $scale
+            $backW = 104.0 * $scale
+            $backH = 134.0 * $scale
+            $backAngle = 10.0
+            $backColorTop = '#F2936D'
+            $backColorBottom = '#D65F38'
+        } else {
+            $backCenterX = 151.0 * $scale
+            $backCenterY = 134.0 * $scale
+            $backW = 102.0 * $scale
+            $backH = 134.0 * $scale
+            $backAngle = 10.5
+            $backColorTop = '#E88B68'
+            $backColorBottom = '#D16947'
+        }
+
+        $backLocalRect = [System.Drawing.RectangleF]::new(-$backW / 2.0, -$backH / 2.0, $backW, $backH)
+        $backPath = New-RoundedRectanglePath $backLocalRect (22 * $scale)
         try {
-            $backBrush = [System.Drawing.SolidBrush]::new([System.Drawing.Color]::FromArgb(88, 255, 255, 255))
-            try { $graphics.FillPath($backBrush, $backPath) } finally { $backBrush.Dispose() }
+            $state = $graphics.Save()
+            try {
+                $graphics.TranslateTransform($backCenterX, $backCenterY)
+                $graphics.RotateTransform($backAngle)
+                $terracottaGrad = [System.Drawing.Drawing2D.LinearGradientBrush]::new(
+                    $backLocalRect,
+                    [System.Drawing.ColorTranslator]::FromHtml($backColorTop),
+                    [System.Drawing.ColorTranslator]::FromHtml($backColorBottom),
+                    48.0)
+                $terracottaGrad.WrapMode = [System.Drawing.Drawing2D.WrapMode]::TileFlipXY
+                try { $graphics.FillPath($terracottaGrad, $backPath) } finally { $terracottaGrad.Dispose() }
+            }
+            finally {
+                $graphics.Restore($state)
+            }
         }
         finally {
             $backPath.Dispose()
         }
 
-        $sheetRect = [System.Drawing.RectangleF]::new(57 * $scale, 64 * $scale, 128 * $scale, 150 * $scale)
-        $sheetPath = New-RoundedRectanglePath $sheetRect (27 * $scale)
-        try {
-            $sheetBrush = [System.Drawing.SolidBrush]::new([System.Drawing.Color]::FromArgb(246, 255, 255, 255))
-            try { $graphics.FillPath($sheetBrush, $sheetPath) } finally { $sheetBrush.Dispose() }
-        }
-        finally {
-            $sheetPath.Dispose()
+        # 3. Front architectural card in crisp Warm Alabaster (#FAF8F2) with clean geometric top clip tab
+        if ($isSmall) {
+            $sheetRect = [System.Drawing.RectangleF]::new(44 * $scale, 66 * $scale, 122 * $scale, 146 * $scale)
+            $sheetRadius = 22 * $scale
+            $tabRect = [System.Drawing.RectangleF]::new(76 * $scale, 46 * $scale, 58 * $scale, 28 * $scale)
+            $tabRadius = 11 * $scale
+        } else {
+            $sheetRect = [System.Drawing.RectangleF]::new(50 * $scale, 66 * $scale, 114 * $scale, 142 * $scale)
+            $sheetRadius = 22 * $scale
+            $tabRect = [System.Drawing.RectangleF]::new(80 * $scale, 47 * $scale, 54 * $scale, 27 * $scale)
+            $tabRadius = 11 * $scale
         }
 
-        $tabRect = [System.Drawing.RectangleF]::new(91 * $scale, 47 * $scale, 62 * $scale, 36 * $scale)
-        $tabPath = New-RoundedRectanglePath $tabRect (18 * $scale)
+        # Crisp separation shadow behind front sheet so twin-sheet overlap stays razor-sharp
+        if (-not $isSmall) {
+            $shadowRect = [System.Drawing.RectangleF]::new(
+                $sheetRect.X + (4.5 * $scale),
+                $sheetRect.Y + (5.5 * $scale),
+                $sheetRect.Width,
+                $sheetRect.Height)
+            $shadowPath = New-RoundedRectanglePath $shadowRect $sheetRadius
+            try {
+                $shadowBrush = [System.Drawing.SolidBrush]::new([System.Drawing.Color]::FromArgb(92, 18, 15, 12))
+                try { $graphics.FillPath($shadowBrush, $shadowPath) } finally { $shadowBrush.Dispose() }
+            }
+            finally {
+                $shadowPath.Dispose()
+            }
+        }
+
+        $alabaster = [System.Drawing.ColorTranslator]::FromHtml('#FAF8F2')
+        $sheetPath = New-RoundedRectanglePath $sheetRect $sheetRadius
+        $tabPath = New-RoundedRectanglePath $tabRect $tabRadius
         try {
-            $tabBrush = [System.Drawing.SolidBrush]::new([System.Drawing.Color]::White)
-            try { $graphics.FillPath($tabBrush, $tabPath) } finally { $tabBrush.Dispose() }
+            $sheetBrush = [System.Drawing.SolidBrush]::new($alabaster)
+            try {
+                $graphics.FillPath($sheetBrush, $sheetPath)
+                $graphics.FillPath($sheetBrush, $tabPath)
+            }
+            finally {
+                $sheetBrush.Dispose()
+            }
         }
         finally {
             $tabPath.Dispose()
+            $sheetPath.Dispose()
         }
 
-        $lineColor = [System.Drawing.Color]::FromArgb(205, 66, 104, 244)
-        $lineWidth = [Math]::Max(1.2, 12 * $scale)
-        $linePen = [System.Drawing.Pen]::new($lineColor, $lineWidth)
-        $linePen.StartCap = [System.Drawing.Drawing2D.LineCap]::Round
-        $linePen.EndCap = [System.Drawing.Drawing2D.LineCap]::Round
-        try {
-            $graphics.DrawLine($linePen, 84 * $scale, 112 * $scale, 158 * $scale, 112 * $scale)
-            $graphics.DrawLine($linePen, 84 * $scale, 145 * $scale, 143 * $scale, 145 * $scale)
-            $graphics.DrawLine($linePen, 84 * $scale, 178 * $scale, 128 * $scale, 178 * $scale)
-        }
-        finally {
-            $linePen.Dispose()
+        # 4. Bold minimalist ink bars (#181614) + signature terracotta accent pill (#D97757)
+        $inkColor = [System.Drawing.ColorTranslator]::FromHtml('#181614')
+        if ($isSmall) {
+            $barWidth = [Math]::Max(1.75, 21.0 * $scale)
+            $inkPen = [System.Drawing.Pen]::new($inkColor, $barWidth)
+            $inkPen.StartCap = [System.Drawing.Drawing2D.LineCap]::Round
+            $inkPen.EndCap = [System.Drawing.Drawing2D.LineCap]::Round
+            try {
+                $graphics.DrawLine($inkPen, 68 * $scale, 114 * $scale, 142 * $scale, 114 * $scale)
+                $graphics.DrawLine($inkPen, 68 * $scale, 158 * $scale, 118 * $scale, 158 * $scale)
+            }
+            finally {
+                $inkPen.Dispose()
+            }
+        } else {
+            $barWidth = [Math]::Max(1.8, 13.5 * $scale)
+            $inkPen = [System.Drawing.Pen]::new($inkColor, $barWidth)
+            $inkPen.StartCap = [System.Drawing.Drawing2D.LineCap]::Round
+            $inkPen.EndCap = [System.Drawing.Drawing2D.LineCap]::Round
+            try {
+                $graphics.DrawLine($inkPen, 74 * $scale, 106 * $scale, 140 * $scale, 106 * $scale)
+                $graphics.DrawLine($inkPen, 74 * $scale, 138 * $scale, 122 * $scale, 138 * $scale)
+            }
+            finally {
+                $inkPen.Dispose()
+            }
+
+            $accentColor = [System.Drawing.ColorTranslator]::FromHtml('#D97757')
+            $accentPen = [System.Drawing.Pen]::new($accentColor, $barWidth)
+            $accentPen.StartCap = [System.Drawing.Drawing2D.LineCap]::Round
+            $accentPen.EndCap = [System.Drawing.Drawing2D.LineCap]::Round
+            try {
+                $graphics.DrawLine($accentPen, 74 * $scale, 170 * $scale, 110 * $scale, 170 * $scale)
+            }
+            finally {
+                $accentPen.Dispose()
+            }
         }
     }
     finally {

@@ -10,10 +10,9 @@
     <UseWindowsForms>true</UseWindowsForms>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>Assets\DittoFlow.ico</ApplicationIcon>
-    <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
     <AssemblyName>DittoFlow</AssemblyName>
     <RootNamespace>DittoFlow</RootNamespace>
-    <Version>2.4.2</Version>
+    <Version>3.0.0</Version>
     <Authors>Local custom build</Authors>
     <Product>Ditto Flow</Product>
   </PropertyGroup>
@@ -25,6 +24,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <Resource Include="Assets\DittoFlow.ico" />
     <Content Include="uninstall.ps1" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 

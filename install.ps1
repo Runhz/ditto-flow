@@ -1,4 +1,4 @@
-param(
+﻿param(
     [string]$PublishPath = (Join-Path $PSScriptRoot 'publish\win-x64-v2')
 )
 
@@ -67,6 +67,10 @@ else {
     throw "找不到可复用的 Ditto 历史数据库。"
 }
 New-ItemProperty -Path $flowRegistry -Name 'DatabasePath' -Value $databasePath -PropertyType String -Force | Out-Null
+if ($null -eq $flowSettings.AccentThemeV3Migrated) {
+    New-ItemProperty -Path $flowRegistry -Name 'AccentTheme' -Value 'terracotta' -PropertyType String -Force | Out-Null
+    New-ItemProperty -Path $flowRegistry -Name 'AccentThemeV3Migrated' -Value 1 -PropertyType DWord -Force | Out-Null
+}
 
 $runningFlow = Get-CimInstance Win32_Process -Filter "Name = 'DittoFlow.exe'" |
     Where-Object { $_.ExecutablePath -eq $executablePath }
@@ -107,18 +111,26 @@ foreach ($process in @($remainingFlow) + @($remainingDitto)) {
     }
 }
 
-New-Item -ItemType Directory -Force -Path $installPath | Out-Null
-$staleEnginePath = Join-Path $installPath 'Engine'
-if (Test-Path -LiteralPath $staleEnginePath) {
-    $resolvedStaleEngine = [IO.Path]::GetFullPath($staleEnginePath)
-    $resolvedInstallPrefix = [IO.Path]::GetFullPath($installPath) + [IO.Path]::DirectorySeparatorChar
-    if (-not $resolvedStaleEngine.StartsWith($resolvedInstallPrefix, [StringComparison]::OrdinalIgnoreCase)) {
-        throw "拒绝删除意外的旧引擎路径：$resolvedStaleEngine"
-    }
-    Remove-Item -LiteralPath $resolvedStaleEngine -Recurse -Force
+$expectedInstallPrefix = [IO.Path]::GetFullPath((Join-Path $env:LOCALAPPDATA 'Programs')) + [IO.Path]::DirectorySeparatorChar
+$resolvedInstallPath = [IO.Path]::GetFullPath($installPath)
+if (-not $resolvedInstallPath.StartsWith($expectedInstallPrefix, [StringComparison]::OrdinalIgnoreCase)) {
+    throw "拒绝清理意外的安装路径：$resolvedInstallPath"
 }
+
+if (Test-Path -LiteralPath $resolvedInstallPath) {
+    $resolvedInstallRootPrefix = $resolvedInstallPath + [IO.Path]::DirectorySeparatorChar
+    Get-ChildItem -LiteralPath $resolvedInstallPath -Force | ForEach-Object {
+        $resolvedChild = [IO.Path]::GetFullPath($_.FullName)
+        if (-not $resolvedChild.StartsWith($resolvedInstallRootPrefix, [StringComparison]::OrdinalIgnoreCase)) {
+            throw "拒绝删除意外路径：$resolvedChild"
+        }
+        Remove-Item -LiteralPath $resolvedChild -Recurse -Force
+    }
+}
+
+New-Item -ItemType Directory -Force -Path $resolvedInstallPath | Out-Null
 Get-ChildItem -LiteralPath $PublishPath -Force | ForEach-Object {
-    Copy-Item -LiteralPath $_.FullName -Destination $installPath -Recurse -Force
+    Copy-Item -LiteralPath $_.FullName -Destination $resolvedInstallPath -Recurse -Force
 }
 
 New-ItemProperty -Path $dittoRegistry -Name 'DittoHotKey' -Value 0 -PropertyType DWord -Force | Out-Null
@@ -148,7 +160,7 @@ $uninstallCommand = "`"$powershellPath`" -NoProfile -ExecutionPolicy Bypass -Fil
 $estimatedSize = [int][Math]::Ceiling(
     ((Get-ChildItem -LiteralPath $installPath -Recurse -File | Measure-Object Length -Sum).Sum) / 1KB)
 New-ItemProperty -Path $uninstallRegistry -Name 'DisplayName' -Value 'Ditto Flow' -PropertyType String -Force | Out-Null
-New-ItemProperty -Path $uninstallRegistry -Name 'DisplayVersion' -Value '2.4.2' -PropertyType String -Force | Out-Null
+New-ItemProperty -Path $uninstallRegistry -Name 'DisplayVersion' -Value '3.0.0' -PropertyType String -Force | Out-Null
 New-ItemProperty -Path $uninstallRegistry -Name 'Publisher' -Value 'Ditto Flow Local' -PropertyType String -Force | Out-Null
 New-ItemProperty -Path $uninstallRegistry -Name 'InstallLocation' -Value $installPath -PropertyType String -Force | Out-Null
 New-ItemProperty -Path $uninstallRegistry -Name 'DisplayIcon' -Value "$executablePath,0" -PropertyType String -Force | Out-Null
@@ -158,6 +170,18 @@ New-ItemProperty -Path $uninstallRegistry -Name 'EstimatedSize' -Value $estimate
 New-ItemProperty -Path $uninstallRegistry -Name 'NoModify' -Value 1 -PropertyType DWord -Force | Out-Null
 New-ItemProperty -Path $uninstallRegistry -Name 'NoRepair' -Value 1 -PropertyType DWord -Force | Out-Null
 New-ItemProperty -Path $uninstallRegistry -Name 'InstallDate' -Value (Get-Date -Format 'yyyyMMdd') -PropertyType String -Force | Out-Null
+
+if (-not ('DittoFlowShellNotify' -as [type])) {
+    Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class DittoFlowShellNotify {
+    [DllImport("shell32.dll")]
+    public static extern void SHChangeNotify(int wEventId, uint uFlags, IntPtr dwItem1, IntPtr dwItem2);
+}
+'@
+}
+[DittoFlowShellNotify]::SHChangeNotify(0x08000000, 0x0000, [IntPtr]::Zero, [IntPtr]::Zero)
 
 Start-Process -FilePath $executablePath -ArgumentList '--background' -WindowStyle Hidden
 

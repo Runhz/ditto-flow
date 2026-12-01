@@ -111,7 +111,21 @@ public sealed class ClipboardWriter
         var imgData = await _repository.GetImageDataAsync(clipId);
         if (imgData is not null)
         {
-            var pngBytes = imgData.Format == "CF_DIB" ? ImageCodec.CreatePngFromDib(imgData.Data) : imgData.Data;
+            var pngBytes = await Task.Run(() =>
+            {
+                if (string.Equals(imgData.Format, "PNG", StringComparison.OrdinalIgnoreCase))
+                {
+                    return imgData.Data;
+                }
+                if (imgData.Format is "CF_DIB" or "DeviceIndependentBitmap" or "Bitmap")
+                {
+                    var isDib = imgData.Format is "CF_DIB" or "DeviceIndependentBitmap";
+                    var bitmap = ImageCodec.DecodeBitmap(imgData.Data, isDib: isDib)
+                                 ?? (!isDib ? ImageCodec.DecodeBitmap(imgData.Data, isDib: true) : null);
+                    return bitmap is not null ? ImageCodec.EncodePng(bitmap) : [];
+                }
+                return [];
+            });
             if (pngBytes.Length > 0)
             {
                 var cacheDir = Path.Combine(Path.GetTempPath(), "DittoFlow", "Cache");

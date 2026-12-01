@@ -65,8 +65,8 @@ public static class ImageCodec
         }
     }
 
-    /// <summary>列表缩略图的最长边像素（38px 显示框 × 最高 250% 缩放）。</summary>
-    public const int ThumbnailMaxSide = 96;
+    /// <summary>列表缩略图的最长边像素（40px 显示框 × 最高 400% / 高分屏清晰缩略图）。</summary>
+    public const int ThumbnailMaxSide = 160;
 
     /// <summary>采集时预生成列表缩略图（几 KB 的 PNG），之后打开面板无需再读取、解码整张原图。</summary>
     public static ClipThumbnail? CreateThumbnail(BitmapSource source)
@@ -121,29 +121,58 @@ public static class ImageCodec
 
     private static BitmapSource RenderScaledCopy(BitmapSource frame, double scale)
     {
-        var result = CopyScaled(frame, PixelFormats.Pbgra32, scale, out var allAlphaZero);
+        if (frame.PixelWidth <= 0 || frame.PixelHeight <= 0)
+        {
+            var empty = BitmapSource.Create(1, 1, 96, 96, PixelFormats.Pbgra32, null, new byte[4], 4);
+            empty.Freeze();
+            return empty;
+        }
+
+        var result = CopyScaled(frame, scale, out var allAlphaZero);
         // GDI / Snipaste 的 32 位 DIB 第 4 字节是填充位（全 0），按 Alpha 解读会整张透明：改用 Bgr32 忽略该字节重来
-        if (allAlphaZero) result = CopyScaled(frame, PixelFormats.Bgr32, scale, out _);
+        if (allAlphaZero)
+        {
+            var opaqueFrame = new FormatConvertedBitmap(frame, PixelFormats.Bgr32, null, 0);
+            result = CopyScaled(opaqueFrame, scale, out _);
+        }
         return result;
     }
 
-    private static BitmapSource CopyScaled(BitmapSource frame, PixelFormat format, double scale, out bool allAlphaZero)
+    private static BitmapSource CopyScaled(BitmapSource frame, double scale, out bool allAlphaZero)
     {
-        BitmapSource chain = new FormatConvertedBitmap(frame, format, null, 0);
-        if (scale < 1.0) chain = new TransformedBitmap(chain, new ScaleTransform(scale, scale));
-        var width = chain.PixelWidth;
-        var height = chain.PixelHeight;
-        var stride = width * 4;
-        var pixels = new byte[height * stride];
-        chain.CopyPixels(pixels, stride, 0);
+        var clampedScale = scale > 0 && scale < 1.0 ? scale : 1.0;
+        var width = clampedScale < 1.0
+            ? Math.Max(1, (int)Math.Round(frame.PixelWidth * clampedScale))
+            : frame.PixelWidth;
+        var height = clampedScale < 1.0
+            ? Math.Max(1, (int)Math.Round(frame.PixelHeight * clampedScale))
+            : frame.PixelHeight;
 
-        allAlphaZero = format == PixelFormats.Pbgra32;
-        for (var i = 3; allAlphaZero && i < pixels.Length; i += 4)
+        var visual = new DrawingVisual();
+        RenderOptions.SetBitmapScalingMode(visual, BitmapScalingMode.HighQuality);
+        using (var context = visual.RenderOpen())
         {
-            if (pixels[i] != 0) allAlphaZero = false;
+            context.DrawImage(frame, new System.Windows.Rect(0, 0, width, height));
         }
 
-        var copy = BitmapSource.Create(width, height, 96, 96, format, null, pixels, stride);
+        var rendered = new RenderTargetBitmap(width, height, 96, 96, PixelFormats.Pbgra32);
+        rendered.Render(visual);
+
+        var stride = width * 4;
+        var pixels = new byte[height * stride];
+        rendered.CopyPixels(pixels, stride, 0);
+
+        allAlphaZero = true;
+        for (var i = 3; i < pixels.Length; i += 4)
+        {
+            if (pixels[i] != 0)
+            {
+                allAlphaZero = false;
+                break;
+            }
+        }
+
+        var copy = BitmapSource.Create(width, height, 96, 96, PixelFormats.Pbgra32, null, pixels, stride);
         copy.Freeze();
         return copy;
     }
